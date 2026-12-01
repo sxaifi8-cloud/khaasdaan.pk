@@ -22,11 +22,28 @@ interface StoreVariant {
   price: number;
 }
 
+interface AccompanimentItem {
+  id: string;
+  label: string;
+  quantity?: number;
+  mode: 'included' | 'paid';
+  extraPrice: number;
+}
+
+interface ParsedMeta {
+  discountType?: 'percent' | 'flat';
+  discountValue?: number;
+  finalPrice?: number;
+  accompaniments?: AccompanimentItem[];
+}
+
 interface StoreMenuItem {
   id: string;
   name: string;
   category: string;
   description: string | null;
+  cleanDescription: string;
+  meta: ParsedMeta;
   kitchen_station: string;
   base_price: number;
   image_url: string | null;
@@ -55,6 +72,85 @@ interface PlacedOnlineOrder {
   customer_name: string | null;
 }
 
+const META_PREFIX = '<!--KHAASDAAN_META:';
+const META_SUFFIX = ':KHAASDAAN_META-->';
+
+function parseItemDescription(rawDesc: string | null | undefined): {
+  cleanDescription: string;
+  meta: ParsedMeta;
+} {
+  if (!rawDesc) {
+    return { cleanDescription: '', meta: {} };
+  }
+
+  let parsedMeta: ParsedMeta = {};
+  const startIdx = rawDesc.indexOf(META_PREFIX);
+  const endIdx = rawDesc.indexOf(META_SUFFIX);
+
+  if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+    const jsonPart = rawDesc.slice(startIdx + META_PREFIX.length, endIdx);
+    try {
+      parsedMeta = (JSON.parse(jsonPart) as ParsedMeta) || {};
+    } catch {
+      parsedMeta = {};
+    }
+  }
+
+  const withoutMeta = rawDesc
+    .replace(/<!--KHAASDAAN_META:[\s\S]*?:KHAASDAAN_META-->/g, '')
+    .trim();
+
+  // If summary line was auto-generated with Includes / Add-ons / Special Offer, extract just any custom note before them
+  const firstAutoMarker = withoutMeta.search(/\s*•\s*(Includes:|Add-ons:|Special Offer:)/);
+  let visibleDesc =
+    firstAutoMarker !== -1 ? withoutMeta.slice(0, firstAutoMarker).trim() : withoutMeta;
+
+  if (/^(Includes:|Add-ons:|Special Offer:)/i.test(visibleDesc)) {
+    visibleDesc = '';
+  }
+
+  return { cleanDescription: visibleDesc, meta: parsedMeta };
+}
+
+function applyItemDiscount(price: number, meta: ParsedMeta) {
+  const base = Math.max(0, Number(price || 0));
+  const discVal = Math.max(0, Number(meta.discountValue || 0));
+  const discType = meta.discountType || 'percent';
+
+  if (discVal <= 0 || base <= 0) {
+    return {
+      originalPrice: base,
+      discountAmount: 0,
+      discountedPrice: base,
+      badge: null as string | null,
+    };
+  }
+
+  const discountAmount =
+    discType === 'percent'
+      ? Math.round((base * Math.min(100, discVal)) / 100)
+      : Math.min(base, discVal);
+
+  const discountedPrice = Math.max(0, Math.round(base - discountAmount));
+  const badge =
+    discType === 'percent'
+      ? `${Math.min(100, discVal)}% OFF`
+      : `Rs. ${discountAmount.toLocaleString()} OFF`;
+
+  return {
+    originalPrice: base,
+    discountAmount,
+    discountedPrice,
+    badge,
+  };
+}
+
+function formatDishTitle(rawName: string): string {
+  const trimmed = (rawName || '').trim();
+  if (!trimmed) return 'Dish';
+  return trimmed.replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
 const CATEGORY_FALLBACK_IMAGES: Record<string, string> = {
   'Karahi & Handi':
     'https://images.unsplash.com/photo-1603894584373-5ac82b2ae398?auto=format&fit=crop&w=800&q=80',
@@ -75,6 +171,8 @@ const FALLBACK_STORE_ITEMS: StoreMenuItem[] = [
     name: 'Khaasdaan Chicken Karahi',
     category: 'Karahi & Handi',
     description: 'Traditional wok-cooked chicken karahi with fresh ginger & green chilies.',
+    cleanDescription: 'Traditional wok-cooked chicken karahi with fresh ginger & green chilies.',
+    meta: {},
     kitchen_station: 'grill',
     base_price: 1650,
     image_url: null,
@@ -89,6 +187,8 @@ const FALLBACK_STORE_ITEMS: StoreMenuItem[] = [
     name: 'Malai Boti Platter',
     category: 'BBQ & Grill',
     description: 'Creamy marinated charcoal-grilled boti served hot.',
+    cleanDescription: 'Creamy marinated charcoal-grilled boti served hot.',
+    meta: {},
     kitchen_station: 'grill',
     base_price: 1250,
     image_url: null,
@@ -103,6 +203,8 @@ const FALLBACK_STORE_ITEMS: StoreMenuItem[] = [
     name: 'Family Dastarkhwan Deal',
     category: 'Deals',
     description: 'Full Karahi + 6 Roghni Naan + 1.5L Drink.',
+    cleanDescription: 'Full Karahi + 6 Roghni Naan + 1.5L Drink.',
+    meta: {},
     kitchen_station: 'main',
     base_price: 3990,
     image_url: null,
@@ -116,6 +218,9 @@ export default function CustomerStorefrontPage() {
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [search, setSearch] = useState<string>('');
   const [chosenVariantByItem, setChosenVariantByItem] = useState<Record<string, string>>({});
+  const [selectedPaidAddonsByItem, setSelectedPaidAddonsByItem] = useState<
+    Record<string, Record<string, boolean>>
+  >({});
 
   const [cart, setCart] = useState<StoreCartItem[]>([]);
   const [orderType, setOrderType] = useState<'delivery' | 'takeaway'>('delivery');
@@ -156,11 +261,15 @@ export default function CustomerStorefrontPage() {
         const sortedVars = (row.item_variants || []).sort(
           (a: any, b: any) => (a.sort_order || 0) - (b.sort_order || 0)
         );
+        const { cleanDescription, meta } = parseItemDescription(row.description);
+
         return {
           id: row.id,
           name: row.name,
           category: row.category || 'General',
           description: row.description || null,
+          cleanDescription,
+          meta,
           kitchen_station: row.kitchen_station || 'main',
           base_price: Number(row.base_price || 0),
           image_url: row.image_url || null,
@@ -229,18 +338,56 @@ export default function CustomerStorefrontPage() {
     const matchSearch =
       !search.trim() ||
       item.name.toLowerCase().includes(search.toLowerCase()) ||
-      (item.description || '').toLowerCase().includes(search.toLowerCase());
+      item.cleanDescription.toLowerCase().includes(search.toLowerCase());
     return matchCat && matchSearch;
   });
+
+  const togglePaidAddon = (itemId: string, addonId: string) => {
+    setSelectedPaidAddonsByItem((prev) => {
+      const itemMap = prev[itemId] || {};
+      return {
+        ...prev,
+        [itemId]: {
+          ...itemMap,
+          [addonId]: !itemMap[addonId],
+        },
+      };
+    });
+  };
 
   const addToCart = (item: StoreMenuItem) => {
     const varId = chosenVariantByItem[item.id] || item.variants[0]?.id;
     const variant = item.variants.find((v) => v.id === varId) || item.variants[0];
-    const price = variant ? variant.price : item.base_price;
+    const rawPrice = variant ? variant.price : item.base_price;
+    const { discountedPrice } = applyItemDiscount(rawPrice, item.meta);
+
+    const activeAddons = (item.meta.accompaniments || []).filter(
+      (a) => a.mode === 'paid' && selectedPaidAddonsByItem[item.id]?.[a.id]
+    );
+    const addonsExtra = activeAddons.reduce(
+      (sum, a) => sum + Number(a.extraPrice || 0) * Math.max(1, Number(a.quantity) || 1),
+      0
+    );
+
+    const finalUnitPrice = discountedPrice + addonsExtra;
     const isRealUuid = !item.id.startsWith('store-');
     const isRealVarUuid =
       variant && !variant.id.startsWith('sv-') && !variant.id.endsWith('-std');
-    const key = `${item.id}-${variant?.id || 'base'}`;
+
+    const addonSuffix =
+      activeAddons.length > 0
+        ? `+${activeAddons
+            .map((a) => `${Math.max(1, Number(a.quantity) || 1)}x ${a.label}`)
+            .join(',')}`
+        : '';
+
+    const variantParts = [
+      variant ? formatDishTitle(variant.label) : null,
+      addonSuffix || null,
+    ].filter(Boolean);
+
+    const variantDisplay = variantParts.length > 0 ? variantParts.join(' + ') : null;
+    const key = `${item.id}-${variant?.id || 'base'}-${addonSuffix}`;
 
     setCart((prev) => {
       const idx = prev.findIndex((c) => c.key === key);
@@ -256,11 +403,11 @@ export default function CustomerStorefrontPage() {
           menu_item_id: isRealUuid ? item.id : null,
           variant_id: isRealVarUuid ? variant.id : null,
           deal_id: isRealUuid && item.is_deal ? item.id : null,
-          item_name: item.name,
-          variant_name: variant ? variant.label : null,
+          item_name: formatDishTitle(item.name),
+          variant_name: variantDisplay,
           kitchen_station: item.kitchen_station,
           quantity: 1,
-          unit_price: price,
+          unit_price: finalUnitPrice,
         },
       ];
     });
@@ -467,6 +614,20 @@ export default function CustomerStorefrontPage() {
                   const activeVarId = chosenVariantByItem[item.id] || item.variants[0]?.id;
                   const currentVar =
                     item.variants.find((v) => v.id === activeVarId) || item.variants[0];
+                  const rawPrice = Number(currentVar?.price ?? item.base_price);
+                  const pricing = applyItemDiscount(rawPrice, item.meta);
+
+                  const sides = item.meta.accompaniments || [];
+                  const includedSides = sides.filter((s) => s.mode === 'included');
+                  const paidAddons = sides.filter((s) => s.mode === 'paid');
+
+                  const selectedPaidTotal = paidAddons.reduce((sum, a) => {
+                    if (!selectedPaidAddonsByItem[item.id]?.[a.id]) return sum;
+                    return sum + Number(a.extraPrice || 0) * Math.max(1, Number(a.quantity) || 1);
+                  }, 0);
+
+                  const displayUnitPrice = pricing.discountedPrice + selectedPaidTotal;
+
                   const imgSrc =
                     item.image_url ||
                     CATEGORY_FALLBACK_IMAGES[item.category] ||
@@ -475,62 +636,132 @@ export default function CustomerStorefrontPage() {
                   return (
                     <div
                       key={item.id}
-                      className="flex flex-col justify-between rounded-xl border border-stone-200 bg-white p-4 shadow-2xs"
+                      className="flex flex-col justify-between rounded-xl border border-stone-200 bg-white p-4 shadow-2xs transition hover:border-amber-300"
                     >
-                      <div>
+                      <div className="space-y-3">
                         <div className="flex gap-3">
                           <img
                             src={imgSrc}
-                            alt={`${item.name} - Khaasdaan Faisalabad`}
+                            alt={`${formatDishTitle(item.name)} - Khaasdaan Faisalabad`}
                             className="h-16 w-16 shrink-0 rounded-xl object-cover border border-stone-200"
                           />
 
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-start justify-between gap-2">
-                              <h3 className="text-sm font-bold text-slate-900">{item.name}</h3>
-                              {item.is_deal && (
-                                <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                                  <Sparkles className="h-2.5 w-2.5" /> Deal
-                                </span>
-                              )}
+                            <div className="flex items-start justify-between gap-1.5">
+                              <h3 className="text-sm font-extrabold text-slate-900">
+                                {formatDishTitle(item.name)}
+                              </h3>
+                              <div className="flex shrink-0 items-center gap-1">
+                                {pricing.badge && (
+                                  <span className="rounded-md bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-800">
+                                    {pricing.badge}
+                                  </span>
+                                )}
+                                {item.is_deal && (
+                                  <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                                    <Sparkles className="h-2.5 w-2.5" /> Deal
+                                  </span>
+                                )}
+                              </div>
                             </div>
-                            {item.description && (
-                              <p className="mt-1 line-clamp-2 text-[11px] text-slate-500">
-                                {item.description}
+
+                            {item.cleanDescription && (
+                              <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-slate-500">
+                                {item.cleanDescription}
                               </p>
                             )}
                           </div>
                         </div>
 
-                        {item.variants.length > 1 && (
-                          <div className="mt-3 flex flex-wrap gap-1.5">
-                            {item.variants.map((v) => (
-                              <button
-                                key={v.id}
-                                type="button"
-                                onClick={() =>
-                                  setChosenVariantByItem((prev) => ({
-                                    ...prev,
-                                    [item.id]: v.id,
-                                  }))
-                                }
-                                className={`rounded-lg px-2.5 py-1 text-[11px] font-bold border ${
-                                  v.id === currentVar?.id
-                                    ? 'border-slate-900 bg-slate-900 text-white'
-                                    : 'border-stone-200 bg-stone-50 text-slate-700 hover:bg-stone-100'
-                                }`}
+                        {/* Included Sides Pills */}
+                        {includedSides.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {includedSides.map((s) => (
+                              <span
+                                key={s.id}
+                                className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800"
                               >
-                                {v.label} • Rs. {v.price.toLocaleString()}
-                              </button>
+                                ✓ {Math.max(1, Number(s.quantity) || 1)}× {s.label} Included
+                              </span>
                             ))}
+                          </div>
+                        )}
+
+                        {/* Variant Selector */}
+                        {item.variants.length > 1 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {item.variants.map((v) => {
+                              const vPrice = applyItemDiscount(v.price, item.meta).discountedPrice;
+                              return (
+                                <button
+                                  key={v.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setChosenVariantByItem((prev) => ({
+                                      ...prev,
+                                      [item.id]: v.id,
+                                    }))
+                                  }
+                                  className={`rounded-lg px-2.5 py-1 text-[11px] font-bold border transition ${
+                                    v.id === currentVar?.id
+                                      ? 'border-slate-900 bg-slate-900 text-white'
+                                      : 'border-stone-200 bg-stone-50 text-slate-700 hover:bg-stone-100'
+                                  }`}
+                                >
+                                  {formatDishTitle(v.label)} • Rs. {vPrice.toLocaleString()}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* Optional Paid Add-Ons */}
+                        {paidAddons.length > 0 && (
+                          <div className="rounded-lg border border-stone-200 bg-stone-50/80 p-2 space-y-1.5">
+                            <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                              Optional Add-Ons
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {paidAddons.map((addon) => {
+                                const isChecked = Boolean(
+                                  selectedPaidAddonsByItem[item.id]?.[addon.id]
+                                );
+                                const qty = Math.max(1, Number(addon.quantity) || 1);
+                                const totalAddonPrice = Number(addon.extraPrice || 0) * qty;
+
+                                return (
+                                  <button
+                                    key={addon.id}
+                                    type="button"
+                                    onClick={() => togglePaidAddon(item.id, addon.id)}
+                                    className={`rounded-md border px-2 py-1 text-[10px] font-bold transition ${
+                                      isChecked
+                                        ? 'border-amber-500 bg-amber-500 text-slate-950'
+                                        : 'border-stone-200 bg-white text-slate-700 hover:border-amber-300'
+                                    }`}
+                                  >
+                                    {isChecked ? '✓ ' : '+ '}
+                                    {qty}× {addon.label} (+Rs. {totalAddonPrice.toLocaleString()})
+                                  </button>
+                                );
+                              })}
+                            </div>
                           </div>
                         )}
                       </div>
 
                       <div className="mt-4 flex items-center justify-between border-t border-stone-100 pt-3">
-                        <span className="text-sm font-extrabold text-slate-900">
-                          Rs. {Number(currentVar?.price ?? item.base_price).toLocaleString()}
-                        </span>
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-sm font-extrabold text-slate-900">
+                            Rs. {displayUnitPrice.toLocaleString()}
+                          </span>
+                          {pricing.discountAmount > 0 && (
+                            <span className="text-xs font-medium text-slate-400 line-through">
+                              Rs. {pricing.originalPrice.toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+
                         <button
                           type="button"
                           onClick={() => addToCart(item)}

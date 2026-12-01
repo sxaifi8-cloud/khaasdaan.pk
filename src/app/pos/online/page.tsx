@@ -9,6 +9,9 @@ import {
   CheckCircle2,
   X,
   ChefHat,
+  ShoppingBag,
+  Phone,
+  Sparkles,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import {
@@ -50,13 +53,38 @@ const DEFAULT_CHANNELS: ChannelOption[] = [
   { code: 'phone', name: 'Phone', default_type: 'delivery' },
 ];
 
-const NEXT_STATUS_FLOW = [
+const DELIVERY_STATUS_FLOW = [
   'pending',
   'confirmed',
   'preparing',
   'out_for_delivery',
   'completed',
 ];
+
+const TAKEAWAY_STATUS_FLOW = [
+  'pending',
+  'confirmed',
+  'preparing',
+  'ready_for_pickup',
+  'completed',
+];
+
+const ACTION_BUTTON_LABELS: Record<string, string> = {
+  confirmed: 'Confirm Order',
+  preparing: 'Start Prep',
+  ready_for_pickup: 'Mark Ready for Pickup',
+  out_for_delivery: 'Dispatch Rider',
+  completed: 'Mark Collected / Done',
+};
+
+const isTakeawayOrder = (order: Pick<OnlineOrderRow, 'order_type' | 'channel'>) => {
+  const t = String(order.order_type || '').toLowerCase().trim();
+  const c = String(order.channel || '').toLowerCase().trim();
+  return ['takeaway', 'take_away', 'pickup', 'pick_up', 'collection'].includes(t) ||
+    c.includes('takeaway') ||
+    c.includes('pickup') ||
+    c.includes('collection');
+};
 
 function normalizeChannelCode(raw: string): string {
   return raw
@@ -80,6 +108,7 @@ export default function OnlineOrdersDeskPage() {
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [loading, setLoading] = useState<boolean>(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
 
   const [showNewModal, setShowNewModal] = useState<boolean>(false);
   const [showAddPlatform, setShowAddPlatform] = useState<boolean>(false);
@@ -243,7 +272,7 @@ export default function OnlineOrdersDeskPage() {
   const handleCreateOnlineOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     const baseSub = Number(orderAmount || 0);
-    const delFee = Number(deliveryFee || 0);
+    const delFee = orderType === 'takeaway' ? 0 : Number(deliveryFee || 0);
     const comm = Number(commission || 0);
     if (!itemSummaryName.trim() || baseSub <= 0) return;
 
@@ -264,7 +293,7 @@ export default function OnlineOrdersDeskPage() {
             external_order_id: externalOrderId.trim() || null,
             customer_name: customerName.trim() || `${channel.toUpperCase()} Order`,
             customer_phone: customerPhone.trim() || null,
-            delivery_address: deliveryAddress.trim() || null,
+            delivery_address: orderType === 'takeaway' ? null : (deliveryAddress.trim() || null),
             status: 'confirmed',
             subtotal: baseSub,
             delivery_fee: delFee,
@@ -308,7 +337,7 @@ export default function OnlineOrdersDeskPage() {
           table_label: null,
           customer_name: resolvedCustomer,
           customer_phone: customerPhone.trim() || null,
-          delivery_address: deliveryAddress.trim() || null,
+          delivery_address: orderType === 'takeaway' ? null : (deliveryAddress.trim() || null),
           external_order_id: externalOrderId.trim() || null,
           status: 'confirmed',
           payment_status: isAggregator ? 'paid' : 'unpaid',
@@ -351,7 +380,7 @@ export default function OnlineOrdersDeskPage() {
               external_order_id: externalOrderId.trim() || null,
               customer_name: resolvedCustomer,
               customer_phone: customerPhone.trim() || null,
-              delivery_address: deliveryAddress.trim() || null,
+              delivery_address: orderType === 'takeaway' ? null : (deliveryAddress.trim() || null),
               status: 'confirmed',
               subtotal: baseSub,
               delivery_fee: delFee,
@@ -397,27 +426,70 @@ export default function OnlineOrdersDeskPage() {
   };
 
   const handleUpdateStatus = async (orderId: string, nextStatus: string) => {
-    const localOrd = await offlineDb.local_orders.get(orderId);
-    if (localOrd) {
-      await offlineDb.local_orders.update(orderId, {
-        status: nextStatus,
-        payment_status: nextStatus === 'completed' ? 'paid' : localOrd.payment_status,
-      });
-    }
+    setUpdatingOrderId(orderId);
+    try {
+      // Optimistic UI update so one-click feels instant
+      setOrders((prev) =>
+        prev.map((row) =>
+          row.id === orderId
+            ? {
+                ...row,
+                status: nextStatus,
+                payment_status: nextStatus === 'completed' ? 'paid' : row.payment_status,
+              }
+            : row
+        )
+      );
 
-    if (typeof navigator !== 'undefined' && navigator.onLine) {
-      await supabase
-        .from('orders')
-        .update({
+      const localOrd = await offlineDb.local_orders.get(orderId);
+      if (localOrd) {
+        await offlineDb.local_orders.update(orderId, {
           status: nextStatus,
-          payment_status: nextStatus === 'completed' ? 'paid' : undefined,
-          closed_at: nextStatus === 'completed' ? new Date().toISOString() : null,
-        })
-        .eq('id', orderId);
-    }
+          payment_status: nextStatus === 'completed' ? 'paid' : localOrd.payment_status,
+        });
+      }
 
-    loadOnlineOrders();
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        const { error } = await supabase
+          .from('orders')
+          .update({
+            status: nextStatus,
+            payment_status: nextStatus === 'completed' ? 'paid' : undefined,
+            closed_at: nextStatus === 'completed' ? new Date().toISOString() : null,
+          })
+          .eq('id', orderId);
+
+        if (error) {
+          alert(`Could not update status: ${error.message}`);
+        }
+      }
+
+      await loadOnlineOrders();
+    } finally {
+      setUpdatingOrderId(null);
+    }
   };
+
+  const getNextStatusForOrder = (ord: OnlineOrderRow): string | null => {
+    const flow = isTakeawayOrder(ord) ? TAKEAWAY_STATUS_FLOW : DELIVERY_STATUS_FLOW;
+    const normalizedCurrent = ord.status === 'ready' ? 'ready_for_pickup' : ord.status;
+    const currentIdx = flow.indexOf(normalizedCurrent);
+    if (currentIdx >= 0 && currentIdx < flow.length - 1) {
+      return flow[currentIdx + 1];
+    }
+    if (currentIdx === -1 && !['completed', 'collected', 'cancelled'].includes(ord.status)) {
+      return 'preparing';
+    }
+    return null;
+  };
+
+  const activeTakeawayCards = orders.filter((o) => {
+    const matchChan = channelFilter === 'ALL' || o.channel === channelFilter;
+    const isActivePickup =
+      isTakeawayOrder(o) && !['completed', 'collected', 'cancelled'].includes(o.status);
+    const matchStat = statusFilter === 'ALL' || o.status === statusFilter;
+    return matchChan && isActivePickup && matchStat;
+  });
 
   const visibleOrders = orders.filter((o) => {
     const matchChan = channelFilter === 'ALL' || o.channel === channelFilter;
@@ -434,22 +506,39 @@ export default function OnlineOrdersDeskPage() {
           </div>
           <div>
             <h1 className="text-lg font-extrabold text-slate-900">
-              Online &amp; Delivery Orders Desk (ONL-)
+              Online, Takeaway &amp; Delivery Desk (ONL-)
             </h1>
             <p className="text-xs text-slate-500">
-              Manage Website, WhatsApp, Foodpanda, The SP Food &amp; Delivery orders with separate ONL- receipts
+              Manage counter collection pickups, Website, WhatsApp, Foodpanda &amp; The SP Food orders
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowNewModal(true)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
-        >
-          <Plus className="h-4 w-4 text-emerald-400" />
-          <span>Log Online / Platform Order</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setOrderType('takeaway');
+              setShowNewModal(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3.5 py-2 text-xs font-bold text-sky-900 hover:bg-sky-100"
+          >
+            <ShoppingBag className="h-4 w-4 text-sky-700" />
+            <span>New Takeaway</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOrderType('delivery');
+              setShowNewModal(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4 text-emerald-400" />
+            <span>Log Online / Platform Order</span>
+          </button>
+        </div>
       </div>
 
       {fetchError && (
@@ -457,6 +546,151 @@ export default function OnlineOrdersDeskPage() {
           Database Error: {fetchError}
         </div>
       )}
+
+      {/* Takeaway / Collection Live Pickup Cards */}
+      <section className="rounded-xl border border-sky-200 bg-white p-4 shadow-2xs space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-sky-100 text-sky-800">
+              <ShoppingBag className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-900">
+                Takeaway / Collection Pickup Cards
+              </h2>
+              <p className="text-xs text-slate-500">
+                One-click status progression from kitchen prep to counter handover
+              </p>
+            </div>
+          </div>
+
+          <span className="rounded-full bg-sky-100 px-3 py-1 text-xs font-bold text-sky-900">
+            {activeTakeawayCards.length} Active Pickups
+          </span>
+        </div>
+
+        {activeTakeawayCards.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-6 text-center text-xs text-slate-500">
+            No active takeaway or collection orders right now. Click <strong>New Takeaway</strong> above to log a counter pickup order.
+          </div>
+        ) : (
+          <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
+            {activeTakeawayCards.map((ord) => {
+              const nextStatus = getNextStatusForOrder(ord);
+              const isReady = ['ready', 'ready_for_pickup'].includes(ord.status);
+              const isBusy = updatingOrderId === ord.id;
+              const quickLabel = nextStatus
+                ? ACTION_BUTTON_LABELS[nextStatus] || `Mark ${nextStatus.replace(/_/g, ' ')}`
+                : null;
+
+              return (
+                <div
+                  key={ord.id}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/50 p-4 transition hover:border-sky-400 hover:bg-white"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-extrabold text-slate-900">
+                        {ord.receipt_number}
+                      </span>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                          isReady
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-sky-100 text-sky-800'
+                        }`}
+                      >
+                        {ord.status.replace(/_/g, ' ')}
+                      </span>
+                    </div>
+
+                    <div>
+                      <div className="text-sm font-extrabold text-slate-900 truncate">
+                        {ord.customer_name || 'Counter Pickup Guest'}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                        <span className="font-semibold uppercase text-sky-800">
+                          {ord.channel.replace(/_/g, ' ')}
+                        </span>
+                        {ord.customer_phone && (
+                          <span className="inline-flex items-center gap-1 font-mono text-slate-600">
+                            <Phone className="h-3 w-3 text-slate-400" />
+                            {ord.customer_phone}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-1">
+                      <span className="text-xs font-extrabold text-slate-900">
+                        Rs. {Number(ord.total_amount).toLocaleString()}
+                      </span>
+                      <span
+                        className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                          ord.payment_status === 'paid'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-amber-50 text-amber-800'
+                        }`}
+                      >
+                        {ord.payment_status}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-slate-200/80 pt-3">
+                    {quickLabel && nextStatus && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleUpdateStatus(ord.id, nextStatus)}
+                        className={`flex-1 inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-white transition disabled:opacity-50 ${
+                          isReady
+                            ? 'bg-emerald-600 hover:bg-emerald-700'
+                            : 'bg-sky-700 hover:bg-sky-800'
+                        }`}
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        <span>{isBusy ? 'Updating...' : quickLabel}</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        window.open(
+                          `/print/kot/${ord.id}`,
+                          '_blank',
+                          'width=380,height=600'
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+                      title="Print KOT"
+                    >
+                      <ChefHat className="h-3 w-3" />
+                      <span>KOT</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        window.open(
+                          `/print/online/${ord.id}`,
+                          '_blank',
+                          'width=380,height=650'
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-bold text-slate-800 hover:bg-slate-100"
+                      title="Print Receipt"
+                    >
+                      <Printer className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5">
         <div className="flex flex-wrap gap-1.5">
@@ -497,6 +731,7 @@ export default function OnlineOrdersDeskPage() {
           <option value="pending">Pending</option>
           <option value="confirmed">Confirmed</option>
           <option value="preparing">Preparing</option>
+          <option value="ready_for_pickup">Ready for Pickup</option>
           <option value="out_for_delivery">Out for Delivery</option>
           <option value="completed">Completed</option>
           <option value="cancelled">Cancelled</option>
@@ -525,11 +760,9 @@ export default function OnlineOrdersDeskPage() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {visibleOrders.map((ord) => {
-                  const currentIdx = NEXT_STATUS_FLOW.indexOf(ord.status);
-                  const nextStatus =
-                    currentIdx >= 0 && currentIdx < NEXT_STATUS_FLOW.length - 1
-                      ? NEXT_STATUS_FLOW[currentIdx + 1]
-                      : null;
+                  const nextStatus = getNextStatusForOrder(ord);
+                  const pickup = isTakeawayOrder(ord);
+                  const isBusy = updatingOrderId === ord.id;
 
                   return (
                     <tr key={ord.id} className="hover:bg-slate-50">
@@ -537,7 +770,13 @@ export default function OnlineOrdersDeskPage() {
                         {ord.receipt_number}
                       </td>
                       <td className="px-4 py-3">
-                        <span className="rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-bold uppercase text-emerald-800">
+                        <span
+                          className={`rounded-md border px-2 py-0.5 text-[11px] font-bold uppercase ${
+                            pickup
+                              ? 'bg-sky-50 border-sky-200 text-sky-800'
+                              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          }`}
+                        >
                           {ord.channel.replace('_', ' ')} • {ord.order_type}
                         </span>
                       </td>
@@ -552,8 +791,12 @@ export default function OnlineOrdersDeskPage() {
                       </td>
                       <td className="px-4 py-3">
                         <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold uppercase text-slate-800">
-                          <Truck className="h-3 w-3 text-emerald-600" />
-                          {ord.status.replace('_', ' ')}
+                          {pickup ? (
+                            <ShoppingBag className="h-3 w-3 text-sky-700" />
+                          ) : (
+                            <Truck className="h-3 w-3 text-emerald-600" />
+                          )}
+                          {ord.status.replace(/_/g, ' ')}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right font-extrabold text-slate-900">
@@ -564,11 +807,15 @@ export default function OnlineOrdersDeskPage() {
                           {nextStatus && (
                             <button
                               type="button"
+                              disabled={isBusy}
                               onClick={() => handleUpdateStatus(ord.id, nextStatus)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700"
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                             >
                               <CheckCircle2 className="h-3 w-3" />
-                              <span>Mark {nextStatus.replace('_', ' ')}</span>
+                              <span>
+                                {ACTION_BUTTON_LABELS[nextStatus] ||
+                                  `Mark ${nextStatus.replace(/_/g, ' ')}`}
+                              </span>
                             </button>
                           )}
 
@@ -658,7 +905,11 @@ export default function OnlineOrdersDeskPage() {
                   <label className="block font-bold text-slate-700">Fulfillment</label>
                   <select
                     value={orderType}
-                    onChange={(e) => setOrderType(e.target.value as 'delivery' | 'takeaway')}
+                    onChange={(e) => {
+                      const nextType = e.target.value as 'delivery' | 'takeaway';
+                      setOrderType(nextType);
+                      if (nextType === 'takeaway') setDeliveryFee('0');
+                    }}
                     className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 font-semibold"
                   >
                     <option value="delivery">Delivery</option>
@@ -712,13 +963,15 @@ export default function OnlineOrdersDeskPage() {
                 />
               </div>
 
-              <input
-                type="text"
-                placeholder="Delivery Address (if delivery)"
-                value={deliveryAddress}
-                onChange={(e) => setDeliveryAddress(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2"
-              />
+              {orderType === 'delivery' && (
+                <input
+                  type="text"
+                  placeholder="Delivery Address (if delivery)"
+                  value={deliveryAddress}
+                  onChange={(e) => setDeliveryAddress(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              )}
 
               <input
                 required
@@ -747,9 +1000,10 @@ export default function OnlineOrdersDeskPage() {
                   <input
                     type="number"
                     min={0}
-                    value={deliveryFee}
+                    disabled={orderType === 'takeaway'}
+                    value={orderType === 'takeaway' ? '0' : deliveryFee}
                     onChange={(e) => setDeliveryFee(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 disabled:bg-slate-100"
                   />
                 </div>
                 <div>

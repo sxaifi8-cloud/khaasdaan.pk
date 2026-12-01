@@ -50,7 +50,7 @@ const RESTAURANT_SCHEMA = {
   "@type": "Restaurant",
   name: "Khaasdaan",
   url: "https://www.khaasdaan.pk",
-  telephone: "+92-300-1234567",
+  telephone: "+92-301-7952334",
   servesCuisine: ["Pakistani", "Desi", "Karahi", "BBQ", "Grill"],
   priceRange: "$$",
   address: {

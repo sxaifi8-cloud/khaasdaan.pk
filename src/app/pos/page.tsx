@@ -15,40 +15,80 @@ import {
   Plus,
   Receipt,
   Layers,
+  ShoppingBag,
+  Phone,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 
 interface DashboardMetrics {
   occupiedTables: number;
   totalTables: number;
-  activeOnlineOrders: number;
+  activeTakeawayOrders: number;
+  activeDeliveryOrders: number;
   kitchenPending: number;
   todayDineInSales: number;
-  todayOnlineSales: number;
+  todayTakeawaySales: number;
+  todayDeliverySales: number;
 }
 
-interface RecentOrder {
+interface OrderRecord {
   id: string;
   receipt_number: string;
   receipt_series: 'dine_in' | 'online';
+  order_type?: string | null;
   channel: string;
   table_label: string | null;
   customer_name: string | null;
+  customer_phone?: string | null;
   status: string;
+  payment_status?: string;
   total_amount: number;
   created_at: string;
 }
+
+type FulfillmentKind = 'dine_in' | 'takeaway' | 'delivery';
+
+const resolveFulfillmentKind = (order: OrderRecord): FulfillmentKind => {
+  const normalizedType = String(order.order_type || '').toLowerCase().trim();
+  const normalizedChannel = String(order.channel || '').toLowerCase().trim();
+
+  if (
+    normalizedType === 'takeaway' ||
+    normalizedType === 'take_away' ||
+    normalizedType === 'pickup' ||
+    normalizedType === 'pick_up' ||
+    normalizedType === 'collection' ||
+    normalizedChannel.includes('takeaway') ||
+    normalizedChannel.includes('pickup') ||
+    normalizedChannel.includes('collection')
+  ) {
+    return 'takeaway';
+  }
+
+  if (
+    normalizedType === 'delivery' ||
+    order.receipt_series === 'online' ||
+    ['website', 'whatsapp', 'foodpanda', 'rider'].some((k) => normalizedChannel.includes(k))
+  ) {
+    return 'delivery';
+  }
+
+  return 'dine_in';
+};
 
 export default function PosCommandCenterPage() {
   const [metrics, setMetrics] = useState<DashboardMetrics>({
     occupiedTables: 0,
     totalTables: 0,
-    activeOnlineOrders: 0,
+    activeTakeawayOrders: 0,
+    activeDeliveryOrders: 0,
     kitchenPending: 0,
     todayDineInSales: 0,
-    todayOnlineSales: 0,
+    todayTakeawaySales: 0,
+    todayDeliverySales: 0,
   });
-  const [recentOrders, setRecentOrders] = useState<RecentOrder[]>([]);
+  const [takeawayOrders, setTakeawayOrders] = useState<OrderRecord[]>([]);
+  const [recentOrders, setRecentOrders] = useState<OrderRecord[]>([]);
   const [currentTime, setCurrentTime] = useState<string>('');
   const [connected, setConnected] = useState<boolean>(true);
 
@@ -62,45 +102,63 @@ export default function PosCommandCenterPage() {
         supabase
           .from('orders')
           .select(
-            'id, receipt_number, receipt_series, channel, table_label, customer_name, status, payment_status, total_amount, created_at'
+            'id, receipt_number, receipt_series, order_type, channel, table_label, customer_name, customer_phone, status, payment_status, total_amount, created_at'
           )
           .gte('created_at', todayStart.toISOString())
           .order('created_at', { ascending: false }),
       ]);
 
       const tables = tablesRes.data || [];
-      const orders = ordersRes.data || [];
+      const orders = (ordersRes.data || []) as OrderRecord[];
 
       const occupiedTables = tables.filter(
         (t) => t.status !== 'available' && t.status !== 'free'
       ).length;
-      const activeOnlineOrders = orders.filter(
-        (o) =>
-          o.receipt_series === 'online' &&
-          !['completed', 'cancelled'].includes(o.status)
+
+      const activeTerminalStatuses = ['open', 'pending', 'confirmed', 'preparing', 'ready', 'ready_for_pickup'];
+      const closedStatuses = ['completed', 'collected', 'delivered', 'cancelled'];
+
+      const activeTakeawayList = orders.filter(
+        (o) => resolveFulfillmentKind(o) === 'takeaway' && !closedStatuses.includes(o.status)
+      );
+
+      const activeDeliveryOrders = orders.filter(
+        (o) => resolveFulfillmentKind(o) === 'delivery' && !closedStatuses.includes(o.status)
       ).length;
+
       const kitchenPending = orders.filter((o) =>
         ['open', 'pending', 'confirmed', 'preparing'].includes(o.status)
       ).length;
 
-      const todayDineInSales = orders
-        .filter((o) => o.receipt_series === 'dine_in' && o.payment_status === 'paid')
-        .reduce((sum, o) => sum + Number(o.total_amount || 0), 0);
+      let todayDineInSales = 0;
+      let todayTakeawaySales = 0;
+      let todayDeliverySales = 0;
 
-      const todayOnlineSales = orders
-        .filter((o) => o.receipt_series === 'online' && o.payment_status === 'paid')
-        .reduce((sum, o) => sum + Number(o.total_amount || 0), 0);
+      orders.forEach((o) => {
+        const isSettled = o.payment_status === 'paid' || ['completed', 'collected', 'delivered'].includes(o.status);
+        if (!isSettled) return;
+
+        const kind = resolveFulfillmentKind(o);
+        const amt = Number(o.total_amount || 0);
+
+        if (kind === 'takeaway') todayTakeawaySales += amt;
+        else if (kind === 'delivery') todayDeliverySales += amt;
+        else todayDineInSales += amt;
+      });
 
       setMetrics({
         occupiedTables,
         totalTables: tables.length,
-        activeOnlineOrders,
+        activeTakeawayOrders: activeTakeawayList.length,
+        activeDeliveryOrders,
         kitchenPending,
         todayDineInSales,
-        todayOnlineSales,
+        todayTakeawaySales,
+        todayDeliverySales,
       });
 
-      setRecentOrders(orders.slice(0, 6) as RecentOrder[]);
+      setTakeawayOrders(activeTakeawayList);
+      setRecentOrders(orders.slice(0, 8));
       setConnected(true);
     } catch {
       setConnected(false);
@@ -151,13 +209,22 @@ export default function PosCommandCenterPage() {
       shortcut: 'F1',
     },
     {
+      title: 'Takeaway & Collection Desk',
+      subtitle: 'Counter pickups, customer call-when-ready & packing queue',
+      href: '/pos/online',
+      icon: ShoppingBag,
+      accent: 'text-sky-700 bg-sky-50 border-sky-200',
+      badge: `${metrics.activeTakeawayOrders} Pickup`,
+      shortcut: 'F2',
+    },
+    {
       title: 'Online & Delivery Desk',
-      subtitle: 'Website, WhatsApp & Foodpanda orders (ONL- series)',
+      subtitle: 'Website, WhatsApp & Foodpanda home delivery orders',
       href: '/pos/online',
       icon: Globe,
       accent: 'text-emerald-600 bg-emerald-50 border-emerald-200',
-      badge: `${metrics.activeOnlineOrders} Live`,
-      shortcut: 'F2',
+      badge: `${metrics.activeDeliveryOrders} Delivery`,
+      shortcut: 'F3',
     },
     {
       title: 'Kitchen Display (KDS)',
@@ -166,25 +233,25 @@ export default function PosCommandCenterPage() {
       icon: ChefHat,
       accent: 'text-rose-600 bg-rose-50 border-rose-200',
       badge: `${metrics.kitchenPending} In Queue`,
-      shortcut: 'F3',
+      shortcut: 'F4',
     },
     {
       title: 'Menu, Variants & Deals',
       subtitle: 'Product photos, sizes, add-ons, combos & stock toggle',
       href: '/admin/menu',
       icon: Layers,
-      accent: 'text-sky-600 bg-sky-50 border-sky-200',
+      accent: 'text-indigo-600 bg-indigo-50 border-indigo-200',
       badge: 'Catalog',
-      shortcut: 'F4',
+      shortcut: 'F5',
     },
     {
       title: 'Sales & Financial Reports',
-      subtitle: 'Separate Dine-In vs. Online, Foodpanda & Tax ledgers',
+      subtitle: 'Dine-In, Takeaway/Collection, Delivery & Foodpanda ledgers',
       href: '/admin/reports',
       icon: BarChart3,
       accent: 'text-violet-600 bg-violet-50 border-violet-200',
       badge: 'Audit Ready',
-      shortcut: 'F5',
+      shortcut: 'F6',
     },
     {
       title: 'Role Settings & PINs',
@@ -193,7 +260,7 @@ export default function PosCommandCenterPage() {
       icon: ShieldCheck,
       accent: 'text-amber-700 bg-amber-50 border-amber-200',
       badge: 'Staff PINs',
-      shortcut: 'F6',
+      shortcut: 'F7',
     },
     {
       title: 'Public Website (khaasdaan.pk)',
@@ -202,9 +269,29 @@ export default function PosCommandCenterPage() {
       icon: Store,
       accent: 'text-slate-700 bg-slate-100 border-slate-300',
       badge: 'khaasdaan.pk',
-      shortcut: 'F7',
+      shortcut: 'F8',
     },
   ];
+
+  const getFulfillmentBadge = (order: OrderRecord) => {
+    const kind = resolveFulfillmentKind(order);
+    if (kind === 'takeaway') {
+      return {
+        label: 'Takeaway / Collection',
+        className: 'bg-sky-100 text-sky-800 border border-sky-200',
+      };
+    }
+    if (kind === 'delivery') {
+      return {
+        label: 'Online Delivery',
+        className: 'bg-emerald-100 text-emerald-800 border border-emerald-200',
+      };
+    }
+    return {
+      label: 'Dine-In',
+      className: 'bg-amber-100 text-amber-800 border border-amber-200',
+    };
+  };
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col">
@@ -225,7 +312,7 @@ export default function PosCommandCenterPage() {
                 </span>
               </div>
               <p className="text-xs text-slate-500">
-                Main Branch • Unified Dine-In &amp; Multi-Channel Dispatch Terminal
+                Main Satiana Road Branch • Dine-In, Takeaway/Collection &amp; Dispatch Terminal
               </p>
             </div>
           </div>
@@ -259,7 +346,7 @@ export default function PosCommandCenterPage() {
       {/* Main Content */}
       <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 p-6">
         {/* Live KPI Strip */}
-        <section className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
             <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
               Occupied Tables
@@ -275,49 +362,160 @@ export default function PosCommandCenterPage() {
                 Dine-In
               </span>
             </div>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Settled today: <strong>Rs. {metrics.todayDineInSales.toLocaleString()}</strong>
+            </p>
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
             <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Active Online Orders
+              Active Takeaway / Collection
             </div>
             <div className="mt-1 flex items-baseline justify-between">
               <span className="text-2xl font-extrabold text-slate-900">
-                {metrics.activeOnlineOrders}
+                {metrics.activeTakeawayOrders}
+              </span>
+              <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-700">
+                Counter Pickup
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Settled today: <strong>Rs. {metrics.todayTakeawaySales.toLocaleString()}</strong>
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Active Delivery Orders
+            </div>
+            <div className="mt-1 flex items-baseline justify-between">
+              <span className="text-2xl font-extrabold text-slate-900">
+                {metrics.activeDeliveryOrders}
               </span>
               <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
-                ONL- Queue
+                Home Dispatch
               </span>
             </div>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Settled today: <strong>Rs. {metrics.todayDeliverySales.toLocaleString()}</strong>
+            </p>
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
             <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Today Dine-In Settled
+              Total Settled Sales Today
             </div>
             <div className="mt-1 flex items-baseline justify-between">
               <span className="text-2xl font-extrabold text-slate-900">
-                Rs. {metrics.todayDineInSales.toLocaleString()}
+                Rs.{' '}
+                {(
+                  metrics.todayDineInSales +
+                  metrics.todayTakeawaySales +
+                  metrics.todayDeliverySales
+                ).toLocaleString()}
               </span>
-              <span className="text-[11px] font-mono font-semibold text-slate-400">
-                DIN-
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                {metrics.kitchenPending} KDS
               </span>
+            </div>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Combined Dine-In, Takeaway &amp; Delivery
+            </p>
+          </div>
+        </section>
+
+        {/* Dedicated Takeaway / Collection Live Grid */}
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-50 text-sky-700 border border-sky-200">
+                <ShoppingBag className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-900">
+                  Takeaway / Collection Queue
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Orders awaiting preparation, packing, or customer counter collection
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="rounded-full bg-sky-100 px-3 py-1 text-xs font-bold text-sky-800">
+                {takeawayOrders.length} Active Pickups
+              </span>
+              <Link
+                href="/pos/online"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100 transition"
+              >
+                <span>Manage Queue</span>
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </Link>
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
-            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Today Online Settled
+          {takeawayOrders.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-7 text-center text-xs text-slate-500">
+              No active takeaway or collection orders right now. Any new pickup or counter collection order appears here automatically.
             </div>
-            <div className="mt-1 flex items-baseline justify-between">
-              <span className="text-2xl font-extrabold text-slate-900">
-                Rs. {metrics.todayOnlineSales.toLocaleString()}
-              </span>
-              <span className="text-[11px] font-mono font-semibold text-slate-400">
-                ONL-
-              </span>
+          ) : (
+            <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+              {takeawayOrders.map((order) => {
+                const isReady = ['ready', 'ready_for_pickup'].includes(order.status);
+                return (
+                  <Link
+                    key={order.id}
+                    href="/pos/online"
+                    className="group flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/60 p-4 transition hover:border-sky-500 hover:bg-white hover:shadow-xs"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-xs font-extrabold text-slate-900">
+                          {order.receipt_number}
+                        </span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                            isReady
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-sky-100 text-sky-800'
+                          }`}
+                        >
+                          {order.status.replace(/_/g, ' ')}
+                        </span>
+                      </div>
+
+                      <div className="text-sm font-bold text-slate-900 truncate">
+                        {order.customer_name || 'Counter Pickup Guest'}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <span className="uppercase font-semibold">
+                          {order.channel.replace(/_/g, ' ')}
+                        </span>
+                        {order.customer_phone && (
+                          <span className="inline-flex items-center gap-1 font-mono text-slate-600">
+                            <Phone className="h-3 w-3 text-slate-400" />
+                            {order.customer_phone}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-3.5 flex items-center justify-between border-t border-slate-200/80 pt-2.5">
+                      <span className="text-xs font-extrabold text-slate-900">
+                        Rs. {Number(order.total_amount).toLocaleString()}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-700 group-hover:underline">
+                        <span>Open Ticket</span>
+                        <ArrowUpRight className="h-3.5 w-3.5" />
+                      </span>
+                    </div>
+                  </Link>
+                );
+              })}
             </div>
-          </div>
+          )}
         </section>
 
         {/* Terminal Modules Grid */}
@@ -331,12 +529,12 @@ export default function PosCommandCenterPage() {
             </span>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {modules.map((mod) => {
               const Icon = mod.icon;
               return (
                 <Link
-                  key={mod.href}
+                  key={`${mod.title}-${mod.shortcut}`}
                   href={mod.href}
                   className="group flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 shadow-2xs transition hover:-translate-y-0.5 hover:border-slate-900 hover:shadow-md"
                 >
@@ -371,7 +569,7 @@ export default function PosCommandCenterPage() {
           </div>
         </section>
 
-        {/* Live Today's Orders Feed (Dine-In DIN- vs Online ONL-) */}
+        {/* Live Today's Orders Feed */}
         <section className="rounded-xl border border-slate-200 bg-white shadow-2xs overflow-hidden">
           <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
             <div className="flex items-center gap-2">
@@ -399,7 +597,7 @@ export default function PosCommandCenterPage() {
                 <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase text-slate-500">
                   <tr>
                     <th className="px-5 py-2.5">Receipt #</th>
-                    <th className="px-5 py-2.5">Series</th>
+                    <th className="px-5 py-2.5">Fulfillment</th>
                     <th className="px-5 py-2.5">Table / Customer</th>
                     <th className="px-5 py-2.5">Channel</th>
                     <th className="px-5 py-2.5">Status</th>
@@ -407,39 +605,38 @@ export default function PosCommandCenterPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {recentOrders.map((order) => (
-                    <tr key={order.id} className="hover:bg-slate-50">
-                      <td className="px-5 py-3 font-mono font-bold text-slate-900">
-                        {order.receipt_number}
-                      </td>
-                      <td className="px-5 py-3">
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                            order.receipt_series === 'dine_in'
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-emerald-100 text-emerald-800'
-                          }`}
-                        >
-                          {order.receipt_series === 'dine_in' ? 'Dine-In' : 'Online'}
-                        </span>
-                      </td>
-                      <td className="px-5 py-3 font-medium text-slate-700">
-                        {order.table_label || order.customer_name || 'Walk-In / Guest'}
-                      </td>
-                      <td className="px-5 py-3 uppercase text-slate-500">
-                        {order.channel.replace('_', ' ')}
-                      </td>
-                      <td className="px-5 py-3">
-                        <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 font-semibold capitalize text-slate-700">
-                          <CheckCircle2 className="h-3 w-3 text-emerald-600" />
-                          {order.status.replace('_', ' ')}
-                        </span>
-                      </td>
-                      <td className="px-5 py-3 text-right font-bold text-slate-900">
-                        Rs. {Number(order.total_amount).toLocaleString()}
-                      </td>
-                    </tr>
-                  ))}
+                  {recentOrders.map((order) => {
+                    const badge = getFulfillmentBadge(order);
+                    return (
+                      <tr key={order.id} className="hover:bg-slate-50">
+                        <td className="px-5 py-3 font-mono font-bold text-slate-900">
+                          {order.receipt_number}
+                        </td>
+                        <td className="px-5 py-3">
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${badge.className}`}
+                          >
+                            {badge.label}
+                          </span>
+                        </td>
+                        <td className="px-5 py-3 font-medium text-slate-700">
+                          {order.table_label || order.customer_name || 'Walk-In / Guest'}
+                        </td>
+                        <td className="px-5 py-3 uppercase text-slate-500">
+                          {order.channel.replace(/_/g, ' ')}
+                        </td>
+                        <td className="px-5 py-3">
+                          <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 font-semibold capitalize text-slate-700">
+                            <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                            {order.status.replace(/_/g, ' ')}
+                          </span>
+                        </td>
+                        <td className="px-5 py-3 text-right font-bold text-slate-900">
+                          Rs. {Number(order.total_amount).toLocaleString()}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

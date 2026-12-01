@@ -86,7 +86,7 @@ export default function PublicSiteChrome({ children }: { children: React.ReactNo
           {/* Header CTA Buttons */}
           <div className="hidden md:flex items-center gap-2.5">
             <a
-              href="tel:+923001234567"
+              href="tel:+923017952334"
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3.5 py-2 text-xs font-bold text-slate-200 hover:border-amber-400 hover:text-white"
             >
               <Phone className="h-3.5 w-3.5 text-amber-400" />
@@ -194,7 +194,7 @@ export default function PublicSiteChrome({ children }: { children: React.ReactNo
             <div className="space-y-2 text-xs text-slate-400">
               <p className="flex items-start gap-2">
                 <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-                <span><span> Main Satiana Road, Near McDonalds, 1122 Office, Faisalabad, Pakistan</span> </span>
+                <span>Main Satiana Road, Near McDonalds, 1122 Office, Faisalabad, Pakistan</span>
               </p>
               <p className="flex items-center gap-2">
                 <Clock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
@@ -202,7 +202,9 @@ export default function PublicSiteChrome({ children }: { children: React.ReactNo
               </p>
               <p className="flex items-center gap-2">
                 <Phone className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                <span>+92 300 1234567</span>
+                <a href="tel:+923017952334" className="hover:text-amber-400">
+                  +92 301 7952334
+                </a>
               </p>
             </div>
           </div>
