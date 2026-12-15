@@ -1,8 +1,6 @@
 // FILE: app/print/kot/[orderId]/page.tsx
-// Kitchen order ticket. One print job produces TWO slips:
-//   1) KITCHEN COPY  - items, notes and stations (no prices)
-//   2) COUNTER COPY  - same items with prices and totals, kept by the cashier/owner for audit
-// Replace your existing app/print/kot/[orderId]/page.tsx with this file.
+// Kitchen order ticket. Prints a SINGLE Kitchen Copy slip per print job.
+// Replace your existing src/app/print/kot/[orderId]/page.tsx with this file.
 
 'use client';
 
@@ -77,8 +75,6 @@ const ORDER_FIELDS_WITH_PHONE = ORDER_FIELDS.replace(
   'customer_name,',
   'customer_name,\n  customer_phone,'
 );
-
-const rs = (n: number) => `Rs. ${Math.round(n).toLocaleString()}`;
 
 function PrintKotContent() {
   const params = useParams<{ orderId: string }>();
@@ -206,52 +202,14 @@ function PrintKotContent() {
     ? order.table_label || 'DINE-IN'
     : order.customer_name || order.channel.toUpperCase();
 
-  const itemsTotal = itemsToPrint.reduce(
-    (sum, it) => sum + Number(it.line_total ?? Number(it.unit_price || 0) * it.quantity),
-    0
-  );
-  const orderTotal = Number(order.total_amount ?? 0);
-  const discount = Number(order.discount_amount ?? 0);
-  const isPaid = order.payment_status === 'paid';
-
-  const copyStrip = (label: string, no: number) => (
-    <div className="mb-1.5 flex items-center justify-between border-b border-black pb-1 text-[10px] font-extrabold uppercase">
-      <span>{label}</span>
-      <span>Copy {no} of 2</span>
-    </div>
-  );
-
   const reprintStrip = reprintAll ? (
     <div className="mb-1.5 border-2 border-black py-0.5 text-center text-xs font-black tracking-widest">
       *** REPRINT ***
     </div>
   ) : null;
 
-  const orderHeader = (
-    <>
-      <div className="mt-2 border-b-2 border-black pb-2 text-center">
-        <div className="text-lg font-black tracking-tight">{titleLine}</div>
-        <div className="text-xs font-bold">
-          {order.receipt_number} {printedAt ? `• ${printedAt}` : ''}
-        </div>
-        {order.external_order_id && (
-          <div className="text-xs font-bold">Ref: #{order.external_order_id}</div>
-        )}
-        {!isDineIn && order.customer_phone && (
-          <div className="text-xs font-bold">Tel: {order.customer_phone}</div>
-        )}
-      </div>
-
-      {order.notes && (
-        <div className="border-b border-dashed border-black py-1.5 text-xs font-bold">
-          ORDER NOTE: {order.notes}
-        </div>
-      )}
-    </>
-  );
-
   return (
-    <div className="min-h-screen bg-slate-200 p-4 print:bg-white print:p-0">
+    <div className="min-h-screen bg-slate-200 p-4 print:min-h-0 print:bg-white print:p-0">
       <div className="mx-auto mb-4 flex w-[80mm] items-center justify-between gap-2 print:hidden">
         <a
           href={`/print/kot/${order.id}?reprint=1`}
@@ -267,20 +225,41 @@ function PrintKotContent() {
           className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
         >
           <Printer className="h-3.5 w-3.5" />
-          <span>Print KOT (2 copies)</span>
+          <span>Print KOT</span>
         </button>
       </div>
 
-      {/* ---------------- COPY 1: KITCHEN ---------------- */}
-      <div className="mx-auto w-[80mm] bg-white p-3 font-mono text-black shadow print:break-after-page print:shadow-none">
-        {copyStrip('Kitchen copy', 1)}
+      {/* ---------------- SINGLE KITCHEN SLIP ---------------- */}
+      <div className="mx-auto w-[80mm] bg-white p-3 font-mono text-black shadow print:shadow-none">
+        <div className="mb-1.5 flex items-center justify-between border-b border-black pb-1 text-[10px] font-extrabold uppercase">
+          <span>Kitchen copy</span>
+          <span>Single slip</span>
+        </div>
+
         {reprintStrip}
 
         <div className="border-2 border-black bg-black py-1.5 text-center text-xs font-extrabold tracking-wide text-white print:bg-white print:text-black">
           {headerBanner}
         </div>
 
-        {orderHeader}
+        <div className="mt-2 border-b-2 border-black pb-2 text-center">
+          <div className="text-lg font-black tracking-tight">{titleLine}</div>
+          <div className="text-xs font-bold">
+            {order.receipt_number} {printedAt ? `• ${printedAt}` : ''}
+          </div>
+          {order.external_order_id && (
+            <div className="text-xs font-bold">Ref: #{order.external_order_id}</div>
+          )}
+          {!isDineIn && order.customer_phone && (
+            <div className="text-xs font-bold">Tel: {order.customer_phone}</div>
+          )}
+        </div>
+
+        {order.notes && (
+          <div className="border-b border-dashed border-black py-1.5 text-xs font-bold">
+            ORDER NOTE: {order.notes}
+          </div>
+        )}
 
         <div className="space-y-2.5 py-2.5">
           {itemsToPrint.map((item) => (
@@ -310,73 +289,6 @@ function PrintKotContent() {
         </div>
         <div className="mt-1 text-center text-[10px] font-bold">
           {itemsToPrint.reduce((s, i) => s + i.quantity, 0)} item(s) on this slip
-        </div>
-      </div>
-
-      <div className="mx-auto my-3 w-[80mm] text-center text-[10px] font-bold text-slate-500 print:hidden">
-        - - - - - - - - cut here - - - - - - - -
-      </div>
-
-      {/* ---------------- COPY 2: COUNTER / AUDIT ---------------- */}
-      <div className="mx-auto w-[80mm] bg-white p-3 font-mono text-black shadow print:shadow-none">
-        {copyStrip('Counter copy - keep', 2)}
-        {reprintStrip}
-
-        <div className="border-2 border-black py-1.5 text-center text-xs font-extrabold tracking-wide">
-          COUNTER COPY - FOR AUDIT
-        </div>
-
-        {orderHeader}
-
-        <div className="space-y-1.5 py-2.5 text-xs">
-          {itemsToPrint.map((item) => (
-            <div key={item.id} className="border-b border-dashed border-black pb-1.5">
-              <div className="flex items-start justify-between gap-2 font-bold">
-                <span className="min-w-0 flex-1 break-words">
-                  {item.quantity}x {item.item_name}
-                  {item.variant_name ? ` (${item.variant_name})` : ''}
-                </span>
-                <span className="shrink-0">
-                  {rs(Number(item.line_total ?? Number(item.unit_price || 0) * item.quantity))}
-                </span>
-              </div>
-              {item.item_notes && (
-                <div className="mt-0.5 pl-4 text-[11px] font-bold">&gt;&gt; {item.item_notes}</div>
-              )}
-            </div>
-          ))}
-        </div>
-
-        <div className="space-y-0.5 border-t-2 border-black pt-1.5 text-xs font-bold">
-          <div className="flex justify-between">
-            <span>{isAddOn ? 'This slip items:' : 'Items total:'}</span>
-            <span>{rs(itemsTotal)}</span>
-          </div>
-          {discount > 0 && (
-            <div className="flex justify-between">
-              <span>Discount on order:</span>
-              <span>- {rs(discount)}</span>
-            </div>
-          )}
-          {orderTotal > 0 && (
-            <div className="flex justify-between text-sm font-black">
-              <span>Order total:</span>
-              <span>{rs(orderTotal)}</span>
-            </div>
-          )}
-          <div className="flex justify-between">
-            <span>Payment:</span>
-            <span>{isPaid ? 'PAID' : 'UNPAID'}</span>
-          </div>
-        </div>
-
-        <div className="mt-3 space-y-2 text-[10px] font-bold">
-          <div>Cashier: ______________________</div>
-          <div>Kitchen checked: ______________</div>
-        </div>
-
-        <div className="mt-2 text-center text-[10px] font-bold">
-          Punched by: {order.punched_by || 'Counter'} • Match with kitchen copy
         </div>
       </div>
     </div>

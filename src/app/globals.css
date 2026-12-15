@@ -1,5 +1,4 @@
-/* FILE: app/globals.css */
-/* Global styles (Tailwind v4). Replace your existing app/globals.css with this. */
+/* Global styles (Tailwind v4). Replace your existing src/app/globals.css with this. */
 
 @import "tailwindcss";
 
@@ -48,5 +47,23 @@ svg {
   select,
   textarea {
     font-size: 16px;
+  }
+}
+
+/* Thermal / receipt print rules */
+@media print {
+  @page {
+    margin: 2mm;
+  }
+
+  html,
+  body {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 }

@@ -1,9 +1,7 @@
 // FILE: app/print/online/[orderId]/page.tsx
-// Online / takeaway / walk-in bill. One print job produces TWO slips with the same receipt number and total:
-//   1) CUSTOMER COPY
-//   2) KITCHEN / ACCOUNTS COPY (kept by the restaurant for audit)
-// Every print after the first is marked "REPRINT #n" on both slips.
-// Replace your existing app/print/online/[orderId]/page.tsx with this file.
+// Online / takeaway / walk-in bill. Prints a SINGLE Customer Copy slip per print job.
+// Every print after the first is marked "REPRINT #n".
+// Replace your existing src/app/print/online/[orderId]/page.tsx with this file.
 
 'use client';
 
@@ -157,7 +155,6 @@ function PrintOnlineContent() {
   const printNo = printsBefore + sessionPrints;
   const copyTag = printNo === 0 ? 'ORIGINAL' : `REPRINT #${printNo}`;
   const discount = Number(order.discount_amount || 0);
-  const totalQty = (order.order_items || []).reduce((s, i) => s + Number(i.quantity || 0), 0);
 
   const handlePrint = async () => {
     const next = printNo + 1;
@@ -173,17 +170,39 @@ function PrintOnlineContent() {
     setSessionPrints((n) => n + 1);
   };
 
-  const renderSlip = (copy: 'customer' | 'accounts') => {
-    const isAccounts = copy === 'accounts';
+  return (
+    <div className="min-h-screen bg-slate-200 p-4 print:min-h-0 print:bg-white print:p-0">
+      <div className="mx-auto mb-4 w-[80mm] space-y-2 print:hidden">
+        <div className="flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => window.close()}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+          >
+            Close
+          </button>
+          <button
+            type="button"
+            onClick={handlePrint}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            <span>Print bill</span>
+          </button>
+        </div>
 
-    return (
-      <div
-        className={`mx-auto w-[80mm] bg-white p-3 font-mono text-[11px] leading-snug text-black shadow print:shadow-none ${
-          isAccounts ? '' : 'print:break-after-page'
-        }`}
-      >
+        {printNo > 0 && (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+            This bill was already printed {printNo} time{printNo === 1 ? '' : 's'}. The next print
+            will be marked REPRINT #{printNo}.
+          </div>
+        )}
+      </div>
+
+      {/* ---------------- SINGLE CUSTOMER RECEIPT SLIP ---------------- */}
+      <div className="mx-auto w-[80mm] bg-white p-3 font-mono text-[11px] leading-snug text-black shadow print:shadow-none">
         <div className="mb-1.5 flex items-center justify-between border-b border-black pb-1 text-[10px] font-extrabold uppercase">
-          <span>{isAccounts ? 'Kitchen / Accounts copy' : 'Customer copy'}</span>
+          <span>Customer copy</span>
           <span>{copyTag}</span>
         </div>
 
@@ -296,70 +315,17 @@ function PrintOnlineContent() {
           </div>
         </div>
 
-        {/* A discount must be visible on both copies so it cannot be added quietly */}
         {discount > 0 && (
           <div className="mt-2 border-2 border-black px-1.5 py-1 text-center text-[10px] font-black">
             DISCOUNT GIVEN: {rs(discount)}
           </div>
         )}
 
-        {isAccounts ? (
-          <div className="mt-3 space-y-2 border-t border-dashed border-black pt-2 text-[10px] font-bold">
-            <div>
-              {totalQty} item(s) &bull; Total {rs(order.total_amount)} &bull; {order.receipt_number}
-            </div>
-            <div>Cashier: ______________________</div>
-            {discount > 0 && <div>Discount approved by: ____________</div>}
-            <div>Kitchen checked: ______________</div>
-            {!isTakeaway && <div>Rider / handed to: ____________</div>}
-            <div className="text-center">Match with customer copy &bull; Printed {printedAt}</div>
-          </div>
-        ) : (
-          <div className="mt-3 space-y-0.5 border-t border-dashed border-black pt-2 text-center text-[10px]">
-            <ReceiptFooter message="Thank you for ordering with us!" />
-            <div>Printed {printedAt}</div>
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  return (
-    <div className="min-h-screen bg-slate-200 p-4 print:bg-white print:p-0">
-      <div className="mx-auto mb-4 w-[80mm] space-y-2 print:hidden">
-        <div className="flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => window.close()}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-          >
-            Close
-          </button>
-          <button
-            type="button"
-            onClick={handlePrint}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
-          >
-            <Printer className="h-3.5 w-3.5" />
-            <span>Print bill (2 copies)</span>
-          </button>
+        <div className="mt-3 space-y-0.5 border-t border-dashed border-black pt-2 text-center text-[10px]">
+          <ReceiptFooter message="Thank you for ordering with us!" />
+          <div>Printed {printedAt}</div>
         </div>
-
-        {printNo > 0 && (
-          <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
-            This bill was already printed {printNo} time{printNo === 1 ? '' : 's'}. The next print
-            will be marked REPRINT #{printNo}.
-          </div>
-        )}
       </div>
-
-      {renderSlip('customer')}
-
-      <div className="mx-auto my-3 w-[80mm] text-center text-[10px] font-bold text-slate-500 print:hidden">
-        - - - - - - - - cut here - - - - - - - -
-      </div>
-
-      {renderSlip('accounts')}
     </div>
   );
 }
