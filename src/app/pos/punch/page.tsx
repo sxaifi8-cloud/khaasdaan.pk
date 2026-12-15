@@ -1,6 +1,10 @@
+// FILE: app/pos/punch/page.tsx
+// POS order screen: product photo catalog (left) + customer details & cart (right).
+// Replace your existing app/pos/punch/page.tsx with this file.
+
 'use client';
 
-import React, { useEffect, useState, useCallback, Suspense } from 'react';
+import React, { useEffect, useState, useCallback, useRef, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import {
   ArrowLeft,
@@ -14,6 +18,10 @@ import {
   Sparkles,
   ImageIcon,
   ChefHat,
+  ShoppingBag,
+  Store,
+  User,
+  Phone,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import {
@@ -23,6 +31,12 @@ import {
   type CachedMenuItem,
   type LocalOrderRecord,
 } from '@/lib/offlineDb';
+
+/* ------------------------------------------------------------------ */
+/* Types                                                               */
+/* ------------------------------------------------------------------ */
+
+type OrderType = 'dine_in' | 'takeaway' | 'walk_in';
 
 interface MenuVariant {
   id: string;
@@ -44,6 +58,7 @@ interface MenuEntry {
 
 interface CartLine {
   key: string;
+  item_ref: string;
   menu_item_id: string | null;
   variant_id: string | null;
   deal_id: string | null;
@@ -85,6 +100,35 @@ interface ActiveOrderRecord {
     kot_status: string;
   }[];
 }
+
+/* ------------------------------------------------------------------ */
+/* Settings for takeaway / walk-in orders (counter orders)             */
+/* If Supabase rejects a counter order, the error is shown on screen.  */
+/* These values are the ones to adjust to match your orders table.     */
+/* ------------------------------------------------------------------ */
+
+const COUNTER_CONFIG = {
+  // Values below match the check constraints on your orders table:
+  //   channel        -> pos_table | pos_takeaway | website | whatsapp | foodpanda | ...
+  //   order_type     -> dine_in | takeaway | delivery
+  //   receipt_series -> dine_in | online
+  receiptSeries: 'online',
+  channel: 'pos_takeaway',
+  orderTypeTakeaway: 'takeaway',
+  orderTypeWalkIn: 'takeaway', // walk-in is stored as takeaway; the name "Walk-in Customer" and WLK- receipt prefix tell them apart
+  prefixTakeaway: 'TKW',
+  prefixWalkIn: 'WLK',
+};
+
+const ORDER_TYPES: { value: OrderType; label: string; icon: React.ElementType }[] = [
+  { value: 'dine_in', label: 'Dine-In', icon: UtensilsCrossed },
+  { value: 'takeaway', label: 'Takeaway', icon: ShoppingBag },
+  { value: 'walk_in', label: 'Walk-In', icon: Store },
+];
+
+/* ------------------------------------------------------------------ */
+/* Starter menu (shown only when no live or cached menu exists)        */
+/* ------------------------------------------------------------------ */
 
 const STARTER_MENU: MenuEntry[] = [
   {
@@ -143,9 +187,7 @@ const STARTER_MENU: MenuEntry[] = [
     base_price: 3990,
     image_url: null,
     is_deal: true,
-    variants: [
-      { id: 'v-d1', label: 'Full Karahi + 6 Naan + 1.5L Drink', price: 3990 },
-    ],
+    variants: [{ id: 'v-d1', label: 'Full Karahi + 6 Naan + 1.5L Drink', price: 3990 }],
   },
   {
     id: 'starter-naan',
@@ -172,6 +214,10 @@ const STARTER_MENU: MenuEntry[] = [
     ],
   },
 ];
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                             */
+/* ------------------------------------------------------------------ */
 
 function mapCachedMenu(rows: CachedMenuItem[]): MenuEntry[] {
   return rows.map((row) => ({
@@ -206,10 +252,57 @@ function createLocalUuid(): string {
   return `local-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+/** Keep only characters that belong in a phone number. */
+function cleanPhone(value: string): string {
+  return value.replace(/[^\d+\-\s]/g, '').slice(0, 20);
+}
+
+/** Saves customer name/phone on an order. Returns a warning text, or null when all saved. */
+async function saveContactToOrder(
+  orderId: string,
+  name: string,
+  phone: string
+): Promise<string | null> {
+  if (!name && !phone) return null;
+
+  const full = await supabase
+    .from('orders')
+    .update({ customer_name: name || null, customer_phone: phone || null })
+    .eq('id', orderId);
+  if (!full.error) return null;
+
+  if (/customer_phone/i.test(full.error.message)) {
+    if (name) {
+      const nameOnly = await supabase
+        .from('orders')
+        .update({ customer_name: name })
+        .eq('id', orderId);
+      if (nameOnly.error) return `Customer details could not be saved: ${nameOnly.error.message}`;
+    }
+    return phone
+      ? 'Customer phone was not saved because the orders table has no customer_phone column.'
+      : null;
+  }
+
+  return `Customer details could not be saved: ${full.error.message}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Screen                                                              */
+/* ------------------------------------------------------------------ */
+
 function PunchOrderContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const initialTableId = searchParams.get('tableId') || '';
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const cartPanelRef = useRef<HTMLDivElement>(null);
+
+  const [orderType, setOrderType] = useState<OrderType>(initialTableId ? 'dine_in' : 'dine_in');
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [markPaidNow, setMarkPaidNow] = useState(false);
 
   const [tables, setTables] = useState<ActiveTableInfo[]>([]);
   const [selectedTableId, setSelectedTableId] = useState<string>(initialTableId);
@@ -228,6 +321,17 @@ function PunchOrderContent() {
   const [discountInput, setDiscountInput] = useState<number>(0);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'card' | 'bank_transfer'>('cash');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusTone, setStatusTone] = useState<'ok' | 'error'>('ok');
+  const [lastPlaced, setLastPlaced] = useState<{ id: string; receipt: string } | null>(null);
+
+  const notify = (message: string, tone: 'ok' | 'error' = 'ok') => {
+    setStatusMessage(message);
+    setStatusTone(tone);
+  };
+
+  const isDineIn = orderType === 'dine_in';
+
+  /* ---------------- data loading (unchanged logic) ---------------- */
 
   const loadTables = useCallback(async () => {
     const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
@@ -405,14 +509,30 @@ function PunchOrderContent() {
     }
   }, [selectedTableId, loadTableOrder]);
 
+  // Cashier shortcut: press "/" anywhere to jump to the product search
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const typing =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+      if (e.key === '/' && !typing) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  /* ---------------- catalog + cart ---------------- */
+
   const categories = ['ALL', ...Array.from(new Set(menuItems.map((m) => m.category)))];
 
   const visibleMenu = menuItems.filter((item) => {
     const matchesCat = selectedCategory === 'ALL' || item.category === selectedCategory;
+    const q = searchQuery.trim().toLowerCase();
     const matchesQuery =
-      !searchQuery.trim() ||
-      item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.category.toLowerCase().includes(searchQuery.toLowerCase());
+      !q || item.name.toLowerCase().includes(q) || item.category.toLowerCase().includes(q);
     return matchesCat && matchesQuery;
   });
 
@@ -439,6 +559,7 @@ function PunchOrderContent() {
         ...prev,
         {
           key,
+          item_ref: item.id,
           menu_item_id: item.id.startsWith('starter-') ? null : item.id,
           variant_id: isRealVariantUuid ? variant.id : null,
           deal_id: item.is_deal && !item.id.startsWith('starter-') ? item.id : null,
@@ -457,35 +578,182 @@ function PunchOrderContent() {
   const updateCartQty = (key: string, delta: number) => {
     setCart((prev) =>
       prev
-        .map((line) =>
-          line.key === key ? { ...line, quantity: line.quantity + delta } : line
-        )
+        .map((line) => (line.key === key ? { ...line, quantity: line.quantity + delta } : line))
         .filter((line) => line.quantity > 0)
     );
   };
 
   const updateCartNote = (key: string, note: string) => {
-    setCart((prev) =>
-      prev.map((line) => (line.key === key ? { ...line, item_notes: note } : line))
-    );
+    setCart((prev) => prev.map((line) => (line.key === key ? { ...line, item_notes: note } : line)));
   };
 
-  const cartSubtotal = cart.reduce(
-    (sum, line) => sum + line.unit_price * line.quantity,
-    0
-  );
+  const cartSubtotal = cart.reduce((sum, line) => sum + line.unit_price * line.quantity, 0);
+  const cartCount = cart.reduce((sum, line) => sum + line.quantity, 0);
+
+  const cartQtyByItem = cart.reduce<Record<string, number>>((acc, line) => {
+    acc[line.item_ref] = (acc[line.item_ref] || 0) + line.quantity;
+    return acc;
+  }, {});
 
   const openKotWindow = (orderId: string) => {
     window.open(`/print/kot/${orderId}`, '_blank', 'width=380,height=600');
   };
 
-  const handlePunchOrder = async () => {
-    if (!selectedTableId) {
-      setStatusMessage('Please select a table first.');
+  const handleSearchEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' && visibleMenu.length > 0) {
+      handleAddToCart(visibleMenu[0]);
+      setSearchQuery('');
+    }
+  };
+
+  const handleOrderTypeChange = (next: OrderType) => {
+    setOrderType(next);
+    // Walk-in customers usually pay straight away; takeaway usually pays on collection
+    setMarkPaidNow(next === 'walk_in');
+  };
+
+  const handleTableChange = (tableId: string) => {
+    setSelectedTableId(tableId);
+    setCustomerName('');
+    setCustomerPhone('');
+  };
+
+  const scrollToCart = () => {
+    cartPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  /* ---------------- takeaway / walk-in order ---------------- */
+
+  const placeCounterOrder = async (name: string, phone: string) => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      notify(
+        'Takeaway and walk-in orders need an internet connection. Use a dine-in table while offline.',
+        'error'
+      );
       return;
     }
+
+    setSubmitting(true);
+
+    const isTakeaway = orderType === 'takeaway';
+    const prefix = isTakeaway ? COUNTER_CONFIG.prefixTakeaway : COUNTER_CONFIG.prefixWalkIn;
+    const receiptNumber = `${prefix}-${String(Date.now()).slice(-6)}`;
+    const customerLabel = name || (isTakeaway ? null : 'Walk-in Customer');
+
+    const orderRow = {
+      receipt_series: COUNTER_CONFIG.receiptSeries,
+      receipt_number: receiptNumber,
+      channel: COUNTER_CONFIG.channel,
+      order_type: isTakeaway ? COUNTER_CONFIG.orderTypeTakeaway : COUNTER_CONFIG.orderTypeWalkIn,
+      customer_name: customerLabel,
+      customer_phone: phone || null,
+      status: 'open',
+      payment_status: markPaidNow ? 'paid' : 'unpaid',
+      payment_method: markPaidNow ? paymentMethod : null,
+      subtotal: cartSubtotal,
+      discount_amount: 0,
+      service_charge: 0,
+      delivery_fee: 0,
+      tax_amount: 0,
+      platform_commission: 0,
+      total_amount: cartSubtotal,
+      punched_by: 'Counter Staff',
+    };
+
+    let phoneWarning = '';
+    let orderRes = await supabase.from('orders').insert(orderRow).select('id').single();
+
+    if (orderRes.error && /customer_phone/i.test(orderRes.error.message)) {
+      const { customer_phone: _omit, ...withoutPhone } = orderRow;
+      void _omit;
+      orderRes = await supabase.from('orders').insert(withoutPhone).select('id').single();
+      if (phone) {
+        phoneWarning = ' Phone was not saved because the orders table has no customer_phone column.';
+      }
+    }
+
+    if (orderRes.error || !orderRes.data) {
+      setSubmitting(false);
+      notify(`Error placing order: ${orderRes.error?.message ?? 'no order id returned'}`, 'error');
+      return;
+    }
+
+    const orderId = orderRes.data.id as string;
+
+    const itemRows = cart.map((line) => ({
+      order_id: orderId,
+      menu_item_id: line.menu_item_id,
+      variant_id: line.variant_id,
+      deal_id: line.deal_id,
+      item_name: line.item_name,
+      variant_name: line.variant_name,
+      modifiers: [],
+      kitchen_station: line.kitchen_station,
+      quantity: line.quantity,
+      unit_price: line.unit_price,
+      modifiers_total: line.modifiers_total,
+      line_total: line.unit_price * line.quantity,
+      item_notes: line.item_notes || null,
+      kot_status: 'queued',
+    }));
+
+    let itemsRes = await supabase.from('order_items').insert(itemRows);
+
+    if (itemsRes.error) {
+      // Retry without columns that may be calculated by the database
+      const slimRows = itemRows.map(({ line_total: _lt, modifiers: _mod, ...rest }) => {
+        void _lt;
+        void _mod;
+        return rest;
+      });
+      itemsRes = await supabase.from('order_items').insert(slimRows);
+    }
+
+    if (itemsRes.error) {
+      await supabase.from('orders').delete().eq('id', orderId);
+      setSubmitting(false);
+      notify(`Error saving order items: ${itemsRes.error.message}`, 'error');
+      return;
+    }
+
+    setSubmitting(false);
+    setCart([]);
+    setCustomerName('');
+    setCustomerPhone('');
+    notify(
+      `${receiptNumber} placed for the kitchen${markPaidNow ? ' (marked paid)' : ''}.${phoneWarning}`,
+      phoneWarning ? 'error' : 'ok'
+    );
+    setLastPlaced({ id: orderId, receipt: receiptNumber });
+
+    if (autoPrintKot) {
+      openKotWindow(orderId);
+    }
+  };
+
+  /* ---------------- dine-in punch ---------------- */
+
+  const handlePunchOrder = async () => {
+    const name = customerName.trim();
+    const phone = customerPhone.trim();
+
     if (cart.length === 0) {
-      setStatusMessage('Add at least one menu item before punching.');
+      notify('Add at least one menu item before placing the order.', 'error');
+      return;
+    }
+
+    if (orderType === 'takeaway' && !name && !phone) {
+      notify('Takeaway orders need a customer name or phone number so you can call when ready.', 'error');
+      return;
+    }
+
+    if (!isDineIn) {
+      await placeCounterOrder(name, phone);
+      return;
+    }
+
+    if (!selectedTableId) {
+      notify('Please select a table first.', 'error');
       return;
     }
 
@@ -519,18 +787,26 @@ function PunchOrderContent() {
       setSubmitting(false);
 
       if (error) {
-        setStatusMessage(`Error punching order: ${error.message}`);
+        notify(`Error punching order: ${error.message}`, 'error');
         return;
       }
 
       setCart([]);
-      setStatusMessage('Order punched to table & kitchen KOT ready!');
-      const [, updatedOrder] = await Promise.all([
-        loadTables(),
-        loadTableOrder(selectedTableId),
-      ]);
+      const [, updatedOrder] = await Promise.all([loadTables(), loadTableOrder(selectedTableId)]);
 
       const targetOrderId = punchedOrderId || updatedOrder?.id;
+
+      let contactWarning: string | null = null;
+      if (targetOrderId) {
+        contactWarning = await saveContactToOrder(targetOrderId, name, phone);
+      }
+
+      if (contactWarning) {
+        notify(`Order punched to table & kitchen. ${contactWarning}`, 'error');
+      } else {
+        notify('Order punched to table & kitchen KOT ready!');
+      }
+
       if (autoPrintKot && targetOrderId) {
         openKotWindow(targetOrderId);
       }
@@ -539,10 +815,9 @@ function PunchOrderContent() {
 
     // Offline path: save locally to Dexie + queue in sync_outbox
     const tableInfo = tables.find((t) => t.id === selectedTableId);
-    const existingLocal =
-      tableInfo?.active_order_id
-        ? await offlineDb.local_orders.get(tableInfo.active_order_id)
-        : undefined;
+    const existingLocal = tableInfo?.active_order_id
+      ? await offlineDb.local_orders.get(tableInfo.active_order_id)
+      : undefined;
 
     const orderId = existingLocal?.id || createLocalUuid();
     const newLines = cart.map((line) => ({
@@ -560,25 +835,18 @@ function PunchOrderContent() {
 
     const mergedItems = [...(existingLocal?.items || []), ...newLines];
     const nextSubtotal = mergedItems.reduce((s, it) => s + Number(it.line_total || 0), 0);
-    const nextTotal = Math.max(
-      0,
-      nextSubtotal - Number(existingLocal?.discount_amount || 0)
-    );
+    const nextTotal = Math.max(0, nextSubtotal - Number(existingLocal?.discount_amount || 0));
 
     const nowIso = new Date().toISOString();
     const localRecord: LocalOrderRecord = {
       id: orderId,
       receipt_series: 'dine_in',
-      receipt_number:
-        existingLocal?.receipt_number ||
-        `DIN-OFF-${String(Date.now()).slice(-5)}`,
+      receipt_number: existingLocal?.receipt_number || `DIN-OFF-${String(Date.now()).slice(-5)}`,
       channel: 'pos_table',
       order_type: 'dine_in',
       table_id: selectedTableId,
-      table_label: tableInfo
-        ? `${tableInfo.table_number} — ${tableInfo.table_name}`
-        : 'Table Order',
-      customer_name: null,
+      table_label: tableInfo ? `${tableInfo.table_number} — ${tableInfo.table_name}` : 'Table Order',
+      customer_name: name || existingLocal?.customer_name || null,
       status: 'open',
       payment_status: 'unpaid',
       payment_method: null,
@@ -609,7 +877,11 @@ function PunchOrderContent() {
 
     setSubmitting(false);
     setCart([]);
-    setStatusMessage('Saved offline — will sync to cloud automatically when online.');
+    notify(
+      phone
+        ? 'Saved offline and will sync automatically when online. Customer phone is only saved when the order is punched online.'
+        : 'Saved offline and will sync automatically when online.'
+    );
     await loadTables();
     await loadTableOrder(selectedTableId);
 
@@ -617,6 +889,8 @@ function PunchOrderContent() {
       openKotWindow(orderId);
     }
   };
+
+  /* ---------------- settle bill (unchanged logic) ---------------- */
 
   const handleSettleBill = async () => {
     if (!selectedTableId || !activeOrder) return;
@@ -638,12 +912,14 @@ function PunchOrderContent() {
       setSettling(false);
 
       if (error) {
-        setStatusMessage(`Error settling bill: ${error.message}`);
+        notify(`Error settling bill: ${error.message}`, 'error');
         return;
       }
 
       setDiscountInput(0);
-      setStatusMessage(`Bill ${activeOrder.receipt_number} settled & table freed.`);
+      setCustomerName('');
+      setCustomerPhone('');
+      notify(`Bill ${activeOrder.receipt_number} settled & table freed.`);
       await Promise.all([loadTables(), loadTableOrder(selectedTableId)]);
       return;
     }
@@ -675,103 +951,138 @@ function PunchOrderContent() {
 
     setSettling(false);
     setDiscountInput(0);
-    setStatusMessage(`Bill ${activeOrder.receipt_number} settled offline & queued for sync.`);
+    setCustomerName('');
+    setCustomerPhone('');
+    notify(`Bill ${activeOrder.receipt_number} settled offline & queued for sync.`);
     await Promise.all([loadTables(), loadTableOrder(selectedTableId)]);
     await flushSyncOutbox();
   };
 
   const currentTable = tables.find((t) => t.id === selectedTableId);
 
+  const submitLabel = submitting
+    ? 'Placing order...'
+    : isDineIn
+    ? 'Punch Order & Generate KOT'
+    : orderType === 'takeaway'
+    ? 'Place Takeaway Order'
+    : 'Place Walk-In Order';
+
+  const submitDisabled =
+    submitting || cart.length === 0 || (isDineIn && !selectedTableId);
+
+  /* ---------------- render ---------------- */
+
   return (
-    <div className="p-4 md:p-6 space-y-5">
-      {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
-        <div className="flex items-center gap-3">
+    <div className="min-w-0 space-y-4 p-3 pb-24 sm:p-4 lg:p-6 lg:pb-6">
+      {/* Top bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-2xs sm:p-4">
+        <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
             onClick={() => router.push('/pos/tables')}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
           >
             <ArrowLeft className="h-4 w-4" />
-            <span>Table Floor</span>
+            <span className="hidden sm:inline">Table Floor</span>
           </button>
 
-          <div>
-            <div className="flex items-center gap-2">
-              <UtensilsCrossed className="h-4 w-4 text-amber-600" />
-              <h1 className="text-base font-extrabold text-slate-900">
-                Table Order Punch &amp; Billing
-              </h1>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-base font-extrabold text-slate-900">Order Punch &amp; Billing</h1>
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                  usingLiveMenu
-                    ? 'bg-emerald-100 text-emerald-800'
-                    : 'bg-amber-100 text-amber-800'
+                  usingLiveMenu ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
                 }`}
               >
                 {usingLiveMenu ? 'Live / Cached Menu' : 'Sample Menu (Add items in Admin)'}
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              Select a table, pick variants/deals, punch items, print hard-copy KOT, and settle DIN- bills
+              Search or tap a dish photo to add it. Press <kbd className="rounded bg-slate-100 px-1 font-mono">/</kbd> to search.
             </p>
           </div>
-        </div>
-
-        {/* Table Switcher */}
-        <div className="flex items-center gap-2">
-          <label className="text-xs font-bold text-slate-600">Active Table:</label>
-          <select
-            value={selectedTableId}
-            onChange={(e) => setSelectedTableId(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:border-amber-500 focus:outline-none"
-          >
-            <option value="">-- Choose Table --</option>
-            {tables.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.table_number} — {t.table_name} ({t.status.toUpperCase()})
-              </option>
-            ))}
-          </select>
         </div>
       </div>
 
       {statusMessage && (
-        <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-900">
-          <span>{statusMessage}</span>
-          <button
-            type="button"
-            onClick={() => setStatusMessage(null)}
-            className="text-emerald-700 underline"
-          >
+        <div
+          className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-semibold ${
+            statusTone === 'error'
+              ? 'border-red-200 bg-red-50 text-red-800'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+          }`}
+        >
+          <span className="min-w-0 break-words">{statusMessage}</span>
+          <button type="button" onClick={() => setStatusMessage(null)} className="shrink-0 underline">
             Dismiss
           </button>
         </div>
       )}
 
-      {/* Main Split: Menu Grid (Left) + Punch Cart & Active Table Bill (Right) */}
-      <div className="grid gap-5 lg:grid-cols-12">
-        {/* Menu Catalog */}
-        <div className="lg:col-span-7 space-y-4">
-          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3">
+      {lastPlaced && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3">
+          <div className="text-xs">
+            <span className="font-mono font-extrabold text-amber-700">{lastPlaced.receipt}</span>{' '}
+            <span className="text-slate-500">is with the kitchen. Print slips:</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                window.open(`/print/online/${lastPlaced.id}`, '_blank', 'width=380,height=700')
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              <span>Print bill (customer + accounts)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openKotWindow(lastPlaced.id)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100"
+            >
+              <ChefHat className="h-3.5 w-3.5" />
+              <span>Print KOT</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLastPlaced(null)}
+              className="px-2 py-2 text-xs font-semibold text-slate-500 underline"
+            >
+              Hide
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-12">
+        {/* ---------------- LEFT: product catalog ---------------- */}
+        <div className="min-w-0 space-y-3 lg:col-span-7 xl:col-span-8">
+          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-2xs sm:p-4">
             <div className="relative">
-              <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
-                type="text"
-                placeholder="Search karahi, BBQ, burger, deal, drink..."
+                ref={searchInputRef}
+                type="search"
+                placeholder="Search product name... (Enter adds the first match)"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-xs focus:border-amber-500 focus:outline-none"
+                onKeyDown={handleSearchEnter}
+                className="h-11 w-full rounded-xl border border-slate-300 pl-10 pr-3 text-sm focus:border-amber-500 focus:outline-none"
               />
             </div>
 
-            <div className="flex flex-wrap gap-1.5">
+            <div
+              className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5 [&::-webkit-scrollbar]:hidden"
+              style={{ scrollbarWidth: 'none' }}
+            >
               {categories.map((cat) => (
                 <button
                   key={cat}
                   type="button"
                   onClick={() => setSelectedCategory(cat)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                  className={`shrink-0 whitespace-nowrap rounded-full px-4 py-2 text-xs font-bold transition ${
                     selectedCategory === cat
                       ? 'bg-slate-900 text-white'
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -783,120 +1094,225 @@ function PunchOrderContent() {
             </div>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {visibleMenu.map((item) => {
-              const activeVarId = selectedVariants[item.id] || item.variants[0]?.id;
-              const currentVar =
-                item.variants.find((v) => v.id === activeVarId) || item.variants[0];
+          {visibleMenu.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
+              No product matches &ldquo;{searchQuery}&rdquo;.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
+              {visibleMenu.map((item) => {
+                const activeVarId = selectedVariants[item.id] || item.variants[0]?.id;
+                const currentVar = item.variants.find((v) => v.id === activeVarId) || item.variants[0];
+                const inCart = cartQtyByItem[item.id] || 0;
 
-              return (
-                <div
-                  key={item.id}
-                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs"
-                >
-                  <div>
-                    <div className="flex items-start gap-2.5">
-                      {item.image_url ? (
-                        <img
-                          src={item.image_url}
-                          alt={item.name}
-                          className="h-12 w-12 shrink-0 rounded-lg object-cover border border-slate-200"
-                        />
-                      ) : (
-                        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-400">
-                          <ImageIcon className="h-5 w-5" />
-                        </div>
-                      )}
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-start justify-between gap-1">
-                          <h3 className="text-xs font-bold leading-snug text-slate-900">
-                            {item.name}
-                          </h3>
-                          {item.is_deal && (
-                            <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">
-                              <Sparkles className="h-2.5 w-2.5" /> Deal
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-0.5 text-[11px] text-slate-400">{item.category}</p>
-                      </div>
-                    </div>
-
-                    {item.variants.length > 1 && (
-                      <div className="mt-2.5 flex flex-wrap gap-1">
-                        {item.variants.map((v) => (
-                          <button
-                            key={v.id}
-                            type="button"
-                            onClick={() =>
-                              setSelectedVariants((prev) => ({ ...prev, [item.id]: v.id }))
-                            }
-                            className={`rounded px-2 py-1 text-[11px] font-semibold border ${
-                              v.id === currentVar?.id
-                                ? 'border-slate-900 bg-slate-900 text-white'
-                                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                            }`}
-                          >
-                            {v.label}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5">
-                    <span className="text-sm font-extrabold text-slate-900">
-                      Rs. {Number(currentVar?.price ?? item.base_price).toLocaleString()}
-                    </span>
+                return (
+                  <div
+                    key={item.id}
+                    className={`flex min-w-0 flex-col overflow-hidden rounded-2xl border bg-white shadow-2xs transition hover:shadow-md ${
+                      inCart > 0 ? 'border-amber-400 ring-1 ring-amber-300' : 'border-slate-200'
+                    }`}
+                  >
                     <button
                       type="button"
                       onClick={() => handleAddToCart(item)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400"
+                      className="block w-full text-left active:opacity-80"
                     >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>Add</span>
+                      <div className="relative aspect-[4/3] w-full bg-slate-100">
+                        {item.image_url ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={item.image_url}
+                            alt={item.name}
+                            loading="lazy"
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-slate-300">
+                            <ImageIcon className="h-8 w-8" />
+                          </div>
+                        )}
+
+                        {item.is_deal && (
+                          <span className="absolute left-2 top-2 inline-flex items-center gap-0.5 rounded-md bg-amber-500 px-1.5 py-0.5 text-[10px] font-black text-slate-950 shadow">
+                            <Sparkles className="h-3 w-3" /> Deal
+                          </span>
+                        )}
+
+                        {inCart > 0 && (
+                          <span className="absolute right-2 top-2 flex h-7 min-w-7 items-center justify-center rounded-full bg-slate-900 px-2 text-xs font-black text-white shadow">
+                            {inCart}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="px-3 pt-2.5">
+                        <h3 className="line-clamp-2 min-h-[2.5rem] break-words text-sm font-bold leading-snug text-slate-900">
+                          {item.name}
+                        </h3>
+                        <p className="truncate text-[11px] text-slate-400">{item.category}</p>
+                      </div>
                     </button>
+
+                    <div className="flex flex-1 flex-col justify-end px-3 pb-3">
+                      {item.variants.length > 1 && (
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          {item.variants.map((v) => (
+                            <button
+                              key={v.id}
+                              type="button"
+                              onClick={() =>
+                                setSelectedVariants((prev) => ({ ...prev, [item.id]: v.id }))
+                              }
+                              className={`rounded-md border px-2 py-1 text-[11px] font-semibold ${
+                                v.id === currentVar?.id
+                                  ? 'border-slate-900 bg-slate-900 text-white'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {v.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="mt-2.5 flex items-center justify-between gap-2">
+                        <span className="text-sm font-extrabold text-slate-900">
+                          Rs. {Number(currentVar?.price ?? item.base_price).toLocaleString()}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleAddToCart(item)}
+                          aria-label={`Add ${item.name}`}
+                          className="flex h-9 w-9 items-center justify-center rounded-full bg-amber-500 text-slate-950 hover:bg-amber-400 active:scale-95"
+                        >
+                          <Plus className="h-5 w-5" />
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        {/* Right Column: New Punch Queue + Existing Table Bill */}
-        <div className="lg:col-span-5 space-y-4">
-          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+        {/* ---------------- RIGHT: customer details + cart ---------------- */}
+        <div
+          ref={cartPanelRef}
+          className="min-w-0 space-y-4 scroll-mt-20 lg:col-span-5 lg:sticky lg:top-4 lg:self-start xl:col-span-4"
+        >
+          {/* Order details: type, table, customer */}
+          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+            <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
+              {ORDER_TYPES.map(({ value, label, icon: Icon }) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => handleOrderTypeChange(value)}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-2.5 text-xs font-extrabold transition ${
+                    orderType === value
+                      ? 'bg-slate-900 text-white shadow'
+                      : 'text-slate-600 hover:bg-white'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+
+            {isDineIn && (
               <div>
-                <h2 className="text-sm font-extrabold text-slate-900">
-                  New Items to Punch
-                </h2>
-                <p className="text-[11px] text-slate-500">
-                  {currentTable
-                    ? `${currentTable.table_number} — ${currentTable.table_name}`
-                    : 'No table selected'}
+                <label className="mb-1 block text-[11px] font-bold text-slate-600">Table</label>
+                <select
+                  value={selectedTableId}
+                  onChange={(e) => handleTableChange(e.target.value)}
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-900 focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="">-- Choose Table --</option>
+                  {tables.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.table_number} — {t.table_name} ({t.status.toUpperCase()})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+              <div>
+                <label className="mb-1 flex items-center gap-1 text-[11px] font-bold text-slate-600">
+                  <User className="h-3.5 w-3.5" />
+                  Customer name
+                  {orderType === 'takeaway' && <span className="text-red-500">*</span>}
+                </label>
+                <input
+                  type="text"
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                  placeholder={orderType === 'walk_in' ? 'Walk-in Customer' : 'e.g. Ahmed Ali'}
+                  autoComplete="off"
+                  className="h-11 w-full rounded-xl border border-slate-300 px-3 text-sm focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 flex items-center gap-1 text-[11px] font-bold text-slate-600">
+                  <Phone className="h-3.5 w-3.5" />
+                  Phone number
+                </label>
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  value={customerPhone}
+                  onChange={(e) => setCustomerPhone(cleanPhone(e.target.value))}
+                  placeholder="03xx xxxxxxx"
+                  autoComplete="off"
+                  className="h-11 w-full rounded-xl border border-slate-300 px-3 text-sm focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {orderType === 'takeaway' && (
+              <p className="text-[11px] text-slate-500">
+                Name or phone is required so the customer can be called when the order is ready.
+              </p>
+            )}
+          </div>
+
+          {/* Cart */}
+          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <div className="min-w-0">
+                <h2 className="text-sm font-extrabold text-slate-900">Cart</h2>
+                <p className="truncate text-[11px] text-slate-500">
+                  {isDineIn
+                    ? currentTable
+                      ? `${currentTable.table_number} — ${currentTable.table_name}`
+                      : 'No table selected'
+                    : orderType === 'takeaway'
+                    ? 'Takeaway / collection order'
+                    : 'Walk-in counter order'}
                 </p>
               </div>
               <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700">
-                {cart.reduce((s, i) => s + i.quantity, 0)} items
+                {cartCount} items
               </span>
             </div>
 
             {cart.length === 0 ? (
               <p className="py-6 text-center text-xs text-slate-400">
-                Tap &ldquo;Add&rdquo; on menu items to prepare a kitchen KOT punch.
+                Tap a product photo to add it here.
               </p>
             ) : (
-              <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+              <div className="max-h-[40vh] space-y-2.5 overflow-y-auto pr-1">
                 {cart.map((line) => (
                   <div
                     key={line.key}
-                    className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-1.5"
+                    className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-2.5"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <div className="text-xs font-bold text-slate-900">
+                      <div className="min-w-0">
+                        <div className="break-words text-xs font-bold text-slate-900">
                           {line.item_name}
                           {line.variant_name ? ` (${line.variant_name})` : ''}
                         </div>
@@ -908,27 +1324,27 @@ function PunchOrderContent() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1">
+                      <div className="flex shrink-0 items-center gap-1">
                         <button
                           type="button"
                           onClick={() => updateCartQty(line.key, -1)}
-                          className="rounded border border-slate-300 bg-white p-1 text-slate-700 hover:bg-slate-100"
+                          aria-label="Decrease quantity"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
                         >
                           {line.quantity === 1 ? (
-                            <Trash2 className="h-3.5 w-3.5 text-rose-600" />
+                            <Trash2 className="h-4 w-4 text-rose-600" />
                           ) : (
-                            <Minus className="h-3.5 w-3.5" />
+                            <Minus className="h-4 w-4" />
                           )}
                         </button>
-                        <span className="w-6 text-center text-xs font-bold">
-                          {line.quantity}
-                        </span>
+                        <span className="w-6 text-center text-sm font-bold">{line.quantity}</span>
                         <button
                           type="button"
                           onClick={() => updateCartQty(line.key, 1)}
-                          className="rounded border border-slate-300 bg-white p-1 text-slate-700 hover:bg-slate-100"
+                          aria-label="Increase quantity"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
                         >
-                          <Plus className="h-3.5 w-3.5" />
+                          <Plus className="h-4 w-4" />
                         </button>
                       </div>
                     </div>
@@ -938,10 +1354,35 @@ function PunchOrderContent() {
                       placeholder="Kitchen note (e.g. kam mirch, extra raita)..."
                       value={line.item_notes}
                       onChange={(e) => updateCartNote(line.key, e.target.value)}
-                      className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-[11px] focus:border-amber-500 focus:outline-none"
+                      className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs focus:border-amber-500 focus:outline-none"
                     />
                   </div>
                 ))}
+              </div>
+            )}
+
+            {!isDineIn && (
+              <div className="space-y-2 rounded-xl bg-slate-50 p-3">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={markPaidNow}
+                    onChange={(e) => setMarkPaidNow(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300"
+                  />
+                  <span>Customer has paid now</span>
+                </label>
+                {markPaidNow && (
+                  <select
+                    value={paymentMethod}
+                    onChange={(e) => setPaymentMethod(e.target.value as 'cash' | 'card' | 'bank_transfer')}
+                    className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs font-semibold"
+                  >
+                    <option value="cash">Cash</option>
+                    <option value="card">Card</option>
+                    <option value="bank_transfer">Bank Transfer</option>
+                  </select>
+                )}
               </div>
             )}
 
@@ -950,47 +1391,47 @@ function PunchOrderContent() {
                 type="checkbox"
                 checked={autoPrintKot}
                 onChange={(e) => setAutoPrintKot(e.target.checked)}
-                className="rounded border-slate-300"
+                className="h-4 w-4 rounded border-slate-300"
               />
               <ChefHat className="h-3.5 w-3.5 text-amber-600" />
-              <span>Open hard-copy KOT slip automatically after punch</span>
+              <span>Open hard-copy KOT slip automatically</span>
             </label>
 
-            <div className="border-t border-slate-200 pt-3 flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-600">Punch Subtotal:</span>
-              <span className="text-base font-extrabold text-slate-900">
+            <div className="flex items-center justify-between border-t border-slate-200 pt-3">
+              <span className="text-xs font-bold text-slate-600">
+                {isDineIn ? 'Punch Subtotal:' : 'Order Total:'}
+              </span>
+              <span className="text-lg font-extrabold text-slate-900">
                 Rs. {cartSubtotal.toLocaleString()}
               </span>
             </div>
 
             <button
               type="button"
-              disabled={submitting || cart.length === 0 || !selectedTableId}
+              disabled={submitDisabled}
               onClick={handlePunchOrder}
-              className="w-full rounded-lg bg-slate-900 py-2.5 text-xs font-extrabold text-white hover:bg-slate-800 disabled:opacity-50"
+              className="h-12 w-full rounded-xl bg-slate-900 text-sm font-extrabold text-white hover:bg-slate-800 disabled:opacity-50"
             >
-              {submitting ? 'Punching Order...' : 'Punch Order & Generate KOT'}
+              {submitLabel}
             </button>
           </div>
 
-          {/* Active Table Bill & Settlement */}
-          {activeOrder && (
-            <div className="rounded-xl border-2 border-amber-300 bg-white p-4 shadow-2xs space-y-3">
-              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+          {/* Active table bill & settlement (dine-in only) */}
+          {isDineIn && activeOrder && (
+            <div className="space-y-3 rounded-2xl border-2 border-amber-300 bg-white p-4 shadow-2xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
                 <div>
                   <span className="font-mono text-xs font-extrabold text-amber-700">
                     {activeOrder.receipt_number}
                   </span>
-                  <h3 className="text-sm font-extrabold text-slate-900">
-                    Active Table Bill
-                  </h3>
+                  <h3 className="text-sm font-extrabold text-slate-900">Active Table Bill</h3>
                 </div>
 
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => openKotWindow(activeOrder.id)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100"
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100"
                   >
                     <ChefHat className="h-3.5 w-3.5" />
                     <span>Print KOT</span>
@@ -999,13 +1440,9 @@ function PunchOrderContent() {
                   <button
                     type="button"
                     onClick={() =>
-                      window.open(
-                        `/print/dine-in/${activeOrder.id}`,
-                        '_blank',
-                        'width=380,height=650'
-                      )
+                      window.open(`/print/dine-in/${activeOrder.id}`, '_blank', 'width=380,height=650')
                     }
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100"
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800 hover:bg-slate-100"
                   >
                     <Printer className="h-3.5 w-3.5" />
                     <span>Print Bill</span>
@@ -1013,21 +1450,21 @@ function PunchOrderContent() {
                 </div>
               </div>
 
-              <div className="space-y-1.5 text-xs max-h-44 overflow-y-auto">
+              <div className="max-h-44 space-y-1.5 overflow-y-auto text-xs">
                 {activeOrder.items.map((it) => (
-                  <div key={it.id} className="flex justify-between text-slate-700">
-                    <span>
+                  <div key={it.id} className="flex justify-between gap-2 text-slate-700">
+                    <span className="min-w-0 break-words">
                       <strong>{it.quantity}×</strong> {it.item_name}
                       {it.variant_name ? ` (${it.variant_name})` : ''}
                     </span>
-                    <span className="font-semibold">
+                    <span className="shrink-0 font-semibold">
                       Rs. {Number(it.line_total).toLocaleString()}
                     </span>
                   </div>
                 ))}
               </div>
 
-              <div className="border-t border-slate-200 pt-2.5 space-y-2 text-xs">
+              <div className="space-y-2 border-t border-slate-200 pt-2.5 text-xs">
                 <div className="flex justify-between">
                   <span className="text-slate-500">Current Bill Total:</span>
                   <span className="text-sm font-extrabold text-slate-900">
@@ -1045,7 +1482,7 @@ function PunchOrderContent() {
                       min={0}
                       value={discountInput}
                       onChange={(e) => setDiscountInput(Number(e.target.value))}
-                      className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
+                      className="mt-0.5 h-10 w-full rounded-lg border border-slate-300 px-2 text-xs"
                     />
                   </div>
                   <div>
@@ -1054,8 +1491,10 @@ function PunchOrderContent() {
                     </label>
                     <select
                       value={paymentMethod}
-                      onChange={(e) => setPaymentMethod(e.target.value as any)}
-                      className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-semibold"
+                      onChange={(e) =>
+                        setPaymentMethod(e.target.value as 'cash' | 'card' | 'bank_transfer')
+                      }
+                      className="mt-0.5 h-10 w-full rounded-lg border border-slate-300 px-2 text-xs font-semibold"
                     >
                       <option value="cash">Cash</option>
                       <option value="card">Card</option>
@@ -1068,7 +1507,7 @@ function PunchOrderContent() {
                   type="button"
                   disabled={settling}
                   onClick={handleSettleBill}
-                  className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-2.5 text-xs font-extrabold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  className="mt-2 flex h-12 w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 text-sm font-extrabold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-4 w-4" />
                   <span>{settling ? 'Settling...' : 'Settle & Free Table'}</span>
@@ -1078,6 +1517,23 @@ function PunchOrderContent() {
           )}
         </div>
       </div>
+
+      {/* Mobile cart bar */}
+      {cart.length > 0 && (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 p-3 backdrop-blur lg:hidden">
+          <button
+            type="button"
+            onClick={scrollToCart}
+            className="flex h-12 w-full items-center justify-between rounded-xl bg-slate-900 px-4 text-sm font-extrabold text-white"
+          >
+            <span className="flex items-center gap-2">
+              <ShoppingBag className="h-4 w-4 text-amber-400" />
+              View cart ({cartCount})
+            </span>
+            <span>Rs. {cartSubtotal.toLocaleString()}</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }
