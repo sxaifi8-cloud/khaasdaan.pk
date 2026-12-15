@@ -1,4 +1,7 @@
-import type { Metadata } from "next";
+// FILE: app/layout.tsx
+// Root layout. Replace your existing app/layout.tsx with this.
+
+import type { Metadata, Viewport } from "next";
 import React, { Suspense } from "react";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
@@ -13,6 +16,13 @@ const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
   subsets: ["latin"],
 });
+
+// Makes phones render the page at real device width instead of zoomed out
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  themeColor: "#020617",
+};
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://www.khaasdaan.pk"),
@@ -55,9 +65,9 @@ const RESTAURANT_SCHEMA = {
   priceRange: "$$",
   address: {
     "@type": "PostalAddress",
-    streetAddress: "Main Satiana Road, Near McDonalds & 1122 Office" ,
+    streetAddress: "Main Satiana Road, Near McDonalds & 1122 Office",
     addressLocality: "Faisalabad",
-    addressRegion: "Punjab", 
+    addressRegion: "Punjab",
     addressCountry: "PK",
   },
   areaServed: [
@@ -95,12 +105,15 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body suppressHydrationWarning className="min-h-full flex flex-col">
+      <body
+        suppressHydrationWarning
+        className="flex min-h-full min-w-0 flex-col overflow-x-clip"
+      >
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(RESTAURANT_SCHEMA) }}
         />
-        <Suspense fallback={<div className="min-h-full flex-1">{children}</div>}>
+        <Suspense fallback={<div className="min-h-full min-w-0 flex-1">{children}</div>}>
           <SidebarShell>{children}</SidebarShell>
         </Suspense>
       </body>

@@ -1,8 +1,12 @@
+/* FILE: app/globals.css */
+/* Global styles (Tailwind v4). Replace your existing app/globals.css with this. */
+
 @import "tailwindcss";
 
 :root {
   --background: #ffffff;
   --foreground: #171717;
+  color-scheme: light;
 }
 
 @theme inline {
@@ -12,15 +16,37 @@
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+/* The site is designed as a light theme (stone and slate backgrounds).
+   The old dark-mode block made body text near-white on phones set to dark
+   mode, so it has been removed. */
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  /* clip (not hidden) stops sideways scrolling without breaking sticky headers */
+  overflow-x: clip;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
+  overflow-x: clip;
+  min-width: 0;
+}
+
+img,
+video,
+svg {
+  max-width: 100%;
+}
+
+/* iPhones zoom the whole page when a field with text smaller than 16px
+   gets focus. Keep form fields at 16px on phones to prevent that. */
+@media (max-width: 640px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
 }
