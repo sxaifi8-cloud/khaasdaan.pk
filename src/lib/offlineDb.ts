@@ -10,6 +10,7 @@ export interface CachedMenuItem {
   image_url: string | null;
   is_deal: boolean;
   is_available: boolean;
+  description?: string | null;
   variants: { id: string; label: string; price: number; sort_order?: number }[];
 }
 
@@ -97,7 +98,7 @@ export async function hydrateLocalCacheFromCloud() {
     supabase
       .from('menu_items')
       .select(`
-        id, name, category, kitchen_station, base_price, image_url, is_deal, is_available,
+        id, name, description, category, kitchen_station, base_price, image_url, is_deal, is_available,
         item_variants ( id, label, price, sort_order )
       `)
       .eq('is_available', true),
@@ -112,6 +113,7 @@ export async function hydrateLocalCacheFromCloud() {
     const mapped: CachedMenuItem[] = menuRes.data.map((m: any) => ({
       id: m.id,
       name: m.name,
+      description: m.description || null,
       category: m.category || 'General',
       kitchen_station: m.kitchen_station || 'main',
       base_price: Number(m.base_price || 0),

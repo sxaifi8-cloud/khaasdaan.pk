@@ -213,6 +213,7 @@ export default function AdminMenuPage() {
   const [customSideQty, setCustomSideQty] = useState('1');
   const [customSidePrice, setCustomSidePrice] = useState('0');
 
+  const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -515,6 +516,13 @@ export default function AdminMenuPage() {
       setSaving(false);
     }
   };
+
+  const query = search.trim().toLowerCase();
+  const filteredItems = items.filter(
+    (item) =>
+      item.name.toLowerCase().includes(query) ||
+      (item.category || '').toLowerCase().includes(query)
+  );
 
   const toggleAvailability = async (item: MenuItemRecord) => {
     await supabase
@@ -837,13 +845,13 @@ export default function AdminMenuPage() {
             </div>
 
             {/* Add Custom Side / Add-On with Quantity */}
-            <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-2.5">
+            <div className="grid grid-cols-3 gap-2 border-t border-slate-200 pt-2.5">
               <input
                 type="text"
                 placeholder="Custom item (e.g. Garlic Naan, Pulao)..."
                 value={customSideLabel}
                 onChange={(e) => setCustomSideLabel(e.target.value)}
-                className="min-w-[140px] flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                className="col-span-3 min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
               />
               <input
                 type="number"
@@ -851,7 +859,7 @@ export default function AdminMenuPage() {
                 placeholder="Qty"
                 value={customSideQty}
                 onChange={(e) => setCustomSideQty(e.target.value)}
-                className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center text-xs font-bold focus:border-amber-500 focus:outline-none"
+                className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center text-xs font-bold focus:border-amber-500 focus:outline-none"
                 title="Quantity"
               />
               <input
@@ -860,13 +868,13 @@ export default function AdminMenuPage() {
                 placeholder="Rs. 0"
                 value={customSidePrice}
                 onChange={(e) => setCustomSidePrice(e.target.value)}
-                className="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
                 title="Extra Price (0 = Included Free)"
               />
               <button
                 type="button"
                 onClick={handleAddCustomAccompaniment}
-                className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-slate-700"
+                className="inline-flex items-center justify-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-slate-700"
               >
                 <Plus className="h-3 w-3" />
                 <span>Add</span>
@@ -895,18 +903,26 @@ export default function AdminMenuPage() {
                   Size / Portion Variants
                 </div>
                 <div className="text-[10px] text-slate-500">
-                  Enter any custom variant label &amp; price (e.g. Half, Full, 1kg, Family)
+                  e.g. Half, Full, Family. For items sold by weight, use Per KG.
                 </div>
               </div>
               <button
                 type="button"
                 onClick={addVariantRow}
-                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-slate-800"
+                className="inline-flex items-center gap-1 shrink-0 whitespace-nowrap rounded-lg bg-slate-900 px-3 py-2 text-[11px] font-bold text-white hover:bg-slate-800"
               >
                 <Plus className="h-3 w-3" />
                 <span>Add Variant</span>
               </button>
             </div>
+
+            {variants.length > 0 && (
+              <div className="flex gap-2 text-[11px] font-bold text-slate-600">
+                <span className="flex-1">Size name</span>
+                <span className="w-24">Price (Rs.)</span>
+                <span className="w-7" />
+              </div>
+            )}
 
             {variants.map((v, idx) => (
               <div key={idx} className="flex items-center gap-2">
@@ -915,7 +931,7 @@ export default function AdminMenuPage() {
                   placeholder="Custom variant label"
                   value={v.label}
                   onChange={(e) => updateVariantRow(idx, 'label', e.target.value)}
-                  className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 />
                 <input
                   type="number"
@@ -923,7 +939,7 @@ export default function AdminMenuPage() {
                   placeholder="Price"
                   value={v.price}
                   onChange={(e) => updateVariantRow(idx, 'price', e.target.value)}
-                  className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  className="w-24 shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 />
                 <button
                   type="button"
@@ -953,6 +969,19 @@ export default function AdminMenuPage() {
 
         {/* Right List: Live Catalog */}
         <div className="lg:col-span-6 xl:col-span-7 space-y-3">
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search product by name or category..."
+            aria-label="Search products"
+            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-amber-500 focus:outline-none"
+          />
+          {!loading && items.length > 0 && filteredItems.length === 0 && (
+            <p className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500">
+              No product matches your search.
+            </p>
+          )}
           {loading ? (
             <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
               Loading menu catalog...
@@ -963,7 +992,7 @@ export default function AdminMenuPage() {
             </div>
           ) : (
             <div className="grid gap-3 sm:grid-cols-2">
-              {items.map((item) => {
+              {filteredItems.map((item) => {
                 const { notes, meta } = decodeDescriptionAndMeta(item.description);
                 const baseVal = Number(item.base_price || 0);
                 const discVal = Number(meta.discountValue || 0);

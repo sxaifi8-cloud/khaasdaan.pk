@@ -1,6 +1,13 @@
 // FILE: app/pos/punch/page.tsx
-// POS order screen: product photo catalog (left) + customer details & cart (right).
+// POS order screen: product photo catalog (left) + customer details, charges & cart (right).
 // Replace your existing app/pos/punch/page.tsx with this file.
+//
+// NEW in this version
+//  - Discount, service charge (Rs or %) and delivery fee
+//  - New "Delivery" order type (name, phone and address)
+//  - Dine-in: discount + service charge are applied when you settle the bill (live total preview)
+//  - Takeaway / Walk-in / Delivery: charges are applied when the order is placed
+//  - Print Bill buttons now open the new /print/receipt/[id] page (see receipt-page.tsx)
 
 'use client';
 
@@ -22,6 +29,8 @@ import {
   Store,
   User,
   Phone,
+  Bike,
+  MapPin,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import {
@@ -31,18 +40,22 @@ import {
   type CachedMenuItem,
   type LocalOrderRecord,
 } from '@/lib/offlineDb';
+import { applyDiscount } from '@/lib/pricing';
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
 /* ------------------------------------------------------------------ */
 
-type OrderType = 'dine_in' | 'takeaway' | 'walk_in';
+type OrderType = 'dine_in' | 'takeaway' | 'walk_in' | 'delivery';
+type ChargeMode = 'amount' | 'percent';
+type PayMethod = 'cash' | 'card' | 'bank_transfer';
 
 interface MenuVariant {
   id: string;
   label: string;
   price: number;
   sort_order?: number;
+  original?: number;
 }
 
 interface MenuEntry {
@@ -102,7 +115,7 @@ interface ActiveOrderRecord {
 }
 
 /* ------------------------------------------------------------------ */
-/* Settings for takeaway / walk-in orders (counter orders)             */
+/* Settings for takeaway / walk-in / delivery orders (counter orders)  */
 /* If Supabase rejects a counter order, the error is shown on screen.  */
 /* These values are the ones to adjust to match your orders table.     */
 /* ------------------------------------------------------------------ */
@@ -114,16 +127,26 @@ const COUNTER_CONFIG = {
   //   receipt_series -> dine_in | online
   receiptSeries: 'online',
   channel: 'pos_takeaway',
+  // If your orders table allows a dedicated delivery channel (e.g. 'pos_delivery'), put it here:
+  channelDelivery: 'pos_takeaway',
   orderTypeTakeaway: 'takeaway',
   orderTypeWalkIn: 'takeaway', // walk-in is stored as takeaway; the name "Walk-in Customer" and WLK- receipt prefix tell them apart
+  orderTypeDelivery: 'delivery',
   prefixTakeaway: 'TKW',
   prefixWalkIn: 'WLK',
+  prefixDelivery: 'DLV',
 };
+
+/** Defaults pre-filled in the charge boxes (0 = empty). Example: set to '5' for a 5% service charge. */
+const DEFAULT_SERVICE_VALUE = '4';
+const DEFAULT_SERVICE_MODE: ChargeMode = 'percent';
+const DEFAULT_DELIVERY_FEE = '';
 
 const ORDER_TYPES: { value: OrderType; label: string; icon: React.ElementType }[] = [
   { value: 'dine_in', label: 'Dine-In', icon: UtensilsCrossed },
   { value: 'takeaway', label: 'Takeaway', icon: ShoppingBag },
   { value: 'walk_in', label: 'Walk-In', icon: Store },
+  { value: 'delivery', label: 'Delivery', icon: Bike },
 ];
 
 /* ------------------------------------------------------------------ */
@@ -225,7 +248,7 @@ function mapCachedMenu(rows: CachedMenuItem[]): MenuEntry[] {
     name: row.name,
     category: row.category || 'General',
     kitchen_station: row.kitchen_station || 'main',
-    base_price: Number(row.base_price || 0),
+    base_price: applyDiscount(Number(row.base_price || 0), row.description),
     image_url: row.image_url || null,
     is_deal: Boolean(row.is_deal),
     variants:
@@ -233,13 +256,15 @@ function mapCachedMenu(rows: CachedMenuItem[]): MenuEntry[] {
         ? row.variants.map((v) => ({
             id: v.id,
             label: v.label,
-            price: Number(v.price),
+            price: applyDiscount(Number(v.price), row.description),
+            original: Number(v.price),
           }))
         : [
             {
               id: `${row.id}-default`,
               label: 'Standard',
-              price: Number(row.base_price || 0),
+              price: applyDiscount(Number(row.base_price || 0), row.description),
+              original: Number(row.base_price || 0),
             },
           ],
   }));
@@ -255,6 +280,19 @@ function createLocalUuid(): string {
 /** Keep only characters that belong in a phone number. */
 function cleanPhone(value: string): string {
   return value.replace(/[^\d+\-\s]/g, '').slice(0, 20);
+}
+
+function money(n: number): string {
+  return `Rs. ${Math.round(Number(n) || 0).toLocaleString()}`;
+}
+
+/** Turns a typed value (Rs or %) into a rupee amount. Never below 0, never above `cap`. */
+function calcCharge(mode: ChargeMode, rawValue: string, base: number, cap?: number): number {
+  const v = Math.max(0, Number(rawValue) || 0);
+  let amount = mode === 'percent' ? (base * Math.min(v, 100)) / 100 : v;
+  amount = Math.round(amount);
+  if (typeof cap === 'number') amount = Math.min(amount, Math.max(0, cap));
+  return amount;
 }
 
 /** Saves customer name/phone on an order. Returns a warning text, or null when all saved. */
@@ -287,6 +325,112 @@ async function saveContactToOrder(
   return `Customer details could not be saved: ${full.error.message}`;
 }
 
+/** Saves the delivery address. Returns a warning text, or null when saved. */
+async function saveDeliveryAddress(orderId: string, address: string): Promise<string | null> {
+  if (!address) return null;
+  const res = await supabase.from('orders').update({ delivery_address: address }).eq('id', orderId);
+  if (!res.error) return null;
+  if (/delivery_address/i.test(res.error.message)) {
+    return 'Delivery address was not saved because the orders table has no delivery_address column.';
+  }
+  return `Delivery address could not be saved: ${res.error.message}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Small UI pieces                                                     */
+/* ------------------------------------------------------------------ */
+
+function ChargeField({
+  label,
+  mode,
+  value,
+  onModeChange,
+  onValueChange,
+  hint,
+}: {
+  label: string;
+  mode: ChargeMode;
+  value: string;
+  onModeChange: (m: ChargeMode) => void;
+  onValueChange: (v: string) => void;
+  hint?: string;
+}) {
+  return (
+    <div>
+      <div className="mb-1 flex items-center justify-between">
+        <label className="text-[11px] font-bold text-slate-600">{label}</label>
+        {hint && <span className="text-[11px] font-semibold text-slate-400">{hint}</span>}
+      </div>
+      <div className="flex overflow-hidden rounded-lg border border-slate-300 bg-white focus-within:border-amber-500">
+        <input
+          type="number"
+          inputMode="decimal"
+          min={0}
+          value={value}
+          placeholder="0"
+          onChange={(e) => onValueChange(e.target.value)}
+          className="h-10 min-w-0 flex-1 bg-transparent px-2.5 text-sm font-semibold focus:outline-none"
+        />
+        <div className="flex shrink-0 border-l border-slate-200 bg-slate-50 p-0.5">
+          {(['amount', 'percent'] as ChargeMode[]).map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => onModeChange(m)}
+              className={`rounded-md px-2.5 text-xs font-extrabold ${
+                mode === m ? 'bg-slate-900 text-white' : 'text-slate-500 hover:bg-white'
+              }`}
+            >
+              {m === 'amount' ? 'Rs' : '%'}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TotalsBox({
+  subtotal,
+  discount,
+  service,
+  delivery,
+  total,
+  totalLabel = 'Total',
+}: {
+  subtotal: number;
+  discount: number;
+  service: number;
+  delivery?: number;
+  total: number;
+  totalLabel?: string;
+}) {
+  const Row = ({ label, value, minus }: { label: string; value: number; minus?: boolean }) => (
+    <div className="flex items-center justify-between text-xs text-slate-600">
+      <span>{label}</span>
+      <span className={`font-semibold ${minus ? 'text-rose-600' : 'text-slate-800'}`}>
+        {minus ? '− ' : ''}
+        {money(value)}
+      </span>
+    </div>
+  );
+
+  return (
+    <div className="space-y-1.5 rounded-xl bg-slate-50 p-3">
+      <Row label="Subtotal" value={subtotal} />
+      {discount > 0 && <Row label="Discount" value={discount} minus />}
+      {service > 0 && <Row label="Service charge" value={service} />}
+      {!!delivery && delivery > 0 && <Row label="Delivery fee" value={delivery} />}
+      <div className="flex items-center justify-between border-t border-dashed border-slate-300 pt-2">
+        <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
+          {totalLabel}
+        </span>
+        <span className="text-xl font-black text-slate-900">{money(total)}</span>
+      </div>
+    </div>
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* Screen                                                              */
 /* ------------------------------------------------------------------ */
@@ -299,9 +443,10 @@ function PunchOrderContent() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const cartPanelRef = useRef<HTMLDivElement>(null);
 
-  const [orderType, setOrderType] = useState<OrderType>(initialTableId ? 'dine_in' : 'dine_in');
+  const [orderType, setOrderType] = useState<OrderType>('dine_in');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
+  const [deliveryAddress, setDeliveryAddress] = useState('');
   const [markPaidNow, setMarkPaidNow] = useState(false);
 
   const [tables, setTables] = useState<ActiveTableInfo[]>([]);
@@ -318,11 +463,23 @@ function PunchOrderContent() {
   const [autoPrintKot, setAutoPrintKot] = useState<boolean>(true);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [settling, setSettling] = useState<boolean>(false);
-  const [discountInput, setDiscountInput] = useState<number>(0);
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'card' | 'bank_transfer'>('cash');
+  const [paymentMethod, setPaymentMethod] = useState<PayMethod>('cash');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [statusTone, setStatusTone] = useState<'ok' | 'error'>('ok');
   const [lastPlaced, setLastPlaced] = useState<{ id: string; receipt: string } | null>(null);
+
+  // Charges for counter orders (takeaway / walk-in / delivery)
+  const [discountMode, setDiscountMode] = useState<ChargeMode>('amount');
+  const [discountValue, setDiscountValue] = useState('');
+  const [serviceMode, setServiceMode] = useState<ChargeMode>(DEFAULT_SERVICE_MODE);
+  const [serviceValue, setServiceValue] = useState(DEFAULT_SERVICE_VALUE);
+  const [deliveryFee, setDeliveryFee] = useState(DEFAULT_DELIVERY_FEE);
+
+  // Charges applied when settling a dine-in table bill
+  const [settleDiscountMode, setSettleDiscountMode] = useState<ChargeMode>('amount');
+  const [settleDiscountValue, setSettleDiscountValue] = useState('');
+  const [settleServiceMode, setSettleServiceMode] = useState<ChargeMode>(DEFAULT_SERVICE_MODE);
+  const [settleServiceValue, setSettleServiceValue] = useState(DEFAULT_SERVICE_VALUE);
 
   const notify = (message: string, tone: 'ok' | 'error' = 'ok') => {
     setStatusMessage(message);
@@ -330,6 +487,7 @@ function PunchOrderContent() {
   };
 
   const isDineIn = orderType === 'dine_in';
+  const isDelivery = orderType === 'delivery';
 
   /* ---------------- data loading (unchanged logic) ---------------- */
 
@@ -378,6 +536,7 @@ function PunchOrderContent() {
           id,
           name,
           category,
+          description,
           kitchen_station,
           base_price,
           image_url,
@@ -403,6 +562,7 @@ function PunchOrderContent() {
           image_url: row.image_url || null,
           is_deal: Boolean(row.is_deal),
           is_available: true,
+          description: row.description || null,
           variants: (row.item_variants || []).sort(
             (a: any, b: any) => (a.sort_order || 0) - (b.sort_order || 0)
           ),
@@ -539,14 +699,23 @@ function PunchOrderContent() {
   const handleAddToCart = (item: MenuEntry) => {
     const chosenVariantId = selectedVariants[item.id] || item.variants[0]?.id;
     const variant = item.variants.find((v) => v.id === chosenVariantId) || item.variants[0];
-    const price = variant ? variant.price : item.base_price;
-    const variantLabel = variant ? variant.label : null;
+    let price = variant ? variant.price : item.base_price;
+    let variantLabel = variant ? variant.label : null;
     const isRealVariantUuid =
       variant && !variant.id.startsWith('v-') && !variant.id.endsWith('-default');
     const key = `${item.id}-${variant?.id || 'base'}`;
 
+    let lineKey = key;
+    if (variant && /per\s*kg/i.test(variant.label)) {
+      const grams = Math.round(Number(window.prompt(`${item.name}: weight in grams?`, '1000')));
+      if (!(grams > 0)) return;
+      variantLabel = `${grams} g @ Rs. ${price}/kg`;
+      price = Math.round((price * grams) / 1000);
+      lineKey = `${key}-${grams}`;
+    }
+
     setCart((prev) => {
-      const existingIndex = prev.findIndex((c) => c.key === key);
+      const existingIndex = prev.findIndex((c) => c.key === lineKey);
       if (existingIndex > -1) {
         const updated = [...prev];
         updated[existingIndex] = {
@@ -558,7 +727,7 @@ function PunchOrderContent() {
       return [
         ...prev,
         {
-          key,
+          key: lineKey,
           item_ref: item.id,
           menu_item_id: item.id.startsWith('starter-') ? null : item.id,
           variant_id: isRealVariantUuid ? variant.id : null,
@@ -590,6 +759,50 @@ function PunchOrderContent() {
   const cartSubtotal = cart.reduce((sum, line) => sum + line.unit_price * line.quantity, 0);
   const cartCount = cart.reduce((sum, line) => sum + line.quantity, 0);
 
+  // Counter-order totals (discount first, service charge on the discounted amount, then delivery fee)
+ const hasMenuDiscount = (line: { item_name: string; variant_name: string | null; unit_price: number }) =>
+  menuItems.some(
+    (m) =>
+      m.name === line.item_name &&
+      m.variants.some(
+        (v) =>
+          Number(v.original) > v.price && (/per\s*kg/i.test(v.label) ? Boolean(line.variant_name?.includes(' g @ ')) : v.label === line.variant_name && v.price === Number(line.unit_price))
+      )
+  );
+
+const cartEligible = cart
+  .filter((line) => !hasMenuDiscount(line))
+  .reduce((sum, line) => sum + line.unit_price * line.quantity, 0);
+
+const settleEligible = (activeOrder?.items || [])
+  .filter((item) => !hasMenuDiscount(item))
+  .reduce((sum, item) => sum + Number(item.line_total), 0);
+
+  const counterDiscount = isDineIn
+    ? 0
+    : calcCharge(discountMode, discountValue, cartEligible, cartEligible);
+  const counterService = isDineIn
+    ? 0
+    : calcCharge(serviceMode, serviceValue, cartSubtotal - counterDiscount);
+  const counterDelivery = isDelivery ? Math.max(0, Math.round(Number(deliveryFee) || 0)) : 0;
+  const counterTotal = cartSubtotal - counterDiscount + counterService + counterDelivery;
+
+  // Dine-in settlement totals
+  const settleSubtotal = Number(activeOrder?.subtotal || 0);
+  
+  const settleDiscount = calcCharge(
+  settleDiscountMode,
+  settleDiscountValue,
+  settleEligible,
+  settleEligible
+);
+  const settleService = calcCharge(
+    settleServiceMode,
+    settleServiceValue,
+    settleSubtotal - settleDiscount
+  );
+  const settleTotal = settleSubtotal - settleDiscount + settleService;
+
   const cartQtyByItem = cart.reduce<Record<string, number>>((acc, line) => {
     acc[line.item_ref] = (acc[line.item_ref] || 0) + line.quantity;
     return acc;
@@ -599,6 +812,25 @@ function PunchOrderContent() {
     window.open(`/print/kot/${orderId}`, '_blank', 'width=380,height=600');
   };
 
+  const openReceiptWindow = (orderId: string) => {
+    window.open(`/print/receipt/${orderId}`, '_blank', 'width=420,height=760');
+  };
+
+  const printDineInBill = async () => {
+    if (!activeOrder) return;
+    const win = window.open('', '_blank', 'width=420,height=760');
+    const { error } = await supabase
+      .from('orders')
+      .update({ discount_amount: settleDiscount, service_charge: settleService, total_amount: settleTotal })
+      .eq('id', activeOrder.id);
+    if (error) {
+      win?.close();
+      notify(`Could not prepare the bill: ${error.message}`, 'error');
+      return;
+    }
+    if (win) win.location.href = `/print/receipt/${activeOrder.id}`;
+  };
+
   const handleSearchEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && visibleMenu.length > 0) {
       handleAddToCart(visibleMenu[0]);
@@ -606,28 +838,45 @@ function PunchOrderContent() {
     }
   };
 
+  const resetCounterCharges = () => {
+    setDiscountMode('amount');
+    setDiscountValue('');
+    setServiceMode(DEFAULT_SERVICE_MODE);
+    setServiceValue(DEFAULT_SERVICE_VALUE);
+    setDeliveryFee(DEFAULT_DELIVERY_FEE);
+  };
+
+  const resetSettleCharges = () => {
+    setSettleDiscountMode('amount');
+    setSettleDiscountValue('');
+    setSettleServiceMode(DEFAULT_SERVICE_MODE);
+    setSettleServiceValue(DEFAULT_SERVICE_VALUE);
+  };
+
   const handleOrderTypeChange = (next: OrderType) => {
     setOrderType(next);
-    // Walk-in customers usually pay straight away; takeaway usually pays on collection
+    // Walk-in customers usually pay straight away; takeaway / delivery usually pay on collection
     setMarkPaidNow(next === 'walk_in');
+    if (next !== 'delivery') setDeliveryFee(DEFAULT_DELIVERY_FEE);
   };
 
   const handleTableChange = (tableId: string) => {
     setSelectedTableId(tableId);
     setCustomerName('');
     setCustomerPhone('');
+    resetSettleCharges();
   };
 
   const scrollToCart = () => {
     cartPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  /* ---------------- takeaway / walk-in order ---------------- */
+  /* ---------------- takeaway / walk-in / delivery order ---------------- */
 
-  const placeCounterOrder = async (name: string, phone: string) => {
+  const placeCounterOrder = async (name: string, phone: string, address: string) => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       notify(
-        'Takeaway and walk-in orders need an internet connection. Use a dine-in table while offline.',
+        'Takeaway, walk-in and delivery orders need an internet connection. Use a dine-in table while offline.',
         'error'
       );
       return;
@@ -635,32 +884,43 @@ function PunchOrderContent() {
 
     setSubmitting(true);
 
-    const isTakeaway = orderType === 'takeaway';
-    const prefix = isTakeaway ? COUNTER_CONFIG.prefixTakeaway : COUNTER_CONFIG.prefixWalkIn;
+    const prefix =
+      orderType === 'takeaway'
+        ? COUNTER_CONFIG.prefixTakeaway
+        : orderType === 'delivery'
+        ? COUNTER_CONFIG.prefixDelivery
+        : COUNTER_CONFIG.prefixWalkIn;
     const receiptNumber = `${prefix}-${String(Date.now()).slice(-6)}`;
-    const customerLabel = name || (isTakeaway ? null : 'Walk-in Customer');
+    const customerLabel = name || (orderType === 'walk_in' ? 'Walk-in Customer' : null);
+
+    const dbOrderType =
+      orderType === 'takeaway'
+        ? COUNTER_CONFIG.orderTypeTakeaway
+        : orderType === 'delivery'
+        ? COUNTER_CONFIG.orderTypeDelivery
+        : COUNTER_CONFIG.orderTypeWalkIn;
 
     const orderRow = {
       receipt_series: COUNTER_CONFIG.receiptSeries,
       receipt_number: receiptNumber,
-      channel: COUNTER_CONFIG.channel,
-      order_type: isTakeaway ? COUNTER_CONFIG.orderTypeTakeaway : COUNTER_CONFIG.orderTypeWalkIn,
+      channel: isDelivery ? COUNTER_CONFIG.channelDelivery : COUNTER_CONFIG.channel,
+      order_type: dbOrderType,
       customer_name: customerLabel,
       customer_phone: phone || null,
       status: 'open',
       payment_status: markPaidNow ? 'paid' : 'unpaid',
       payment_method: markPaidNow ? paymentMethod : null,
       subtotal: cartSubtotal,
-      discount_amount: 0,
-      service_charge: 0,
-      delivery_fee: 0,
+      discount_amount: counterDiscount,
+      service_charge: counterService,
+      delivery_fee: counterDelivery,
       tax_amount: 0,
       platform_commission: 0,
-      total_amount: cartSubtotal,
+      total_amount: counterTotal,
       punched_by: 'Counter Staff',
     };
 
-    let phoneWarning = '';
+    const warnings: string[] = [];
     let orderRes = await supabase.from('orders').insert(orderRow).select('id').single();
 
     if (orderRes.error && /customer_phone/i.test(orderRes.error.message)) {
@@ -668,7 +928,7 @@ function PunchOrderContent() {
       void _omit;
       orderRes = await supabase.from('orders').insert(withoutPhone).select('id').single();
       if (phone) {
-        phoneWarning = ' Phone was not saved because the orders table has no customer_phone column.';
+        warnings.push('Phone was not saved because the orders table has no customer_phone column.');
       }
     }
 
@@ -716,13 +976,21 @@ function PunchOrderContent() {
       return;
     }
 
+    if (isDelivery) {
+      const addrWarning = await saveDeliveryAddress(orderId, address);
+      if (addrWarning) warnings.push(addrWarning);
+    }
+
     setSubmitting(false);
     setCart([]);
     setCustomerName('');
     setCustomerPhone('');
+    setDeliveryAddress('');
+    resetCounterCharges();
+    const warningText = warnings.length ? ` ${warnings.join(' ')}` : '';
     notify(
-      `${receiptNumber} placed for the kitchen${markPaidNow ? ' (marked paid)' : ''}.${phoneWarning}`,
-      phoneWarning ? 'error' : 'ok'
+      `${receiptNumber} placed for the kitchen${markPaidNow ? ' (marked paid)' : ''}.${warningText}`,
+      warnings.length ? 'error' : 'ok'
     );
     setLastPlaced({ id: orderId, receipt: receiptNumber });
 
@@ -736,6 +1004,7 @@ function PunchOrderContent() {
   const handlePunchOrder = async () => {
     const name = customerName.trim();
     const phone = customerPhone.trim();
+    const address = deliveryAddress.trim();
 
     if (cart.length === 0) {
       notify('Add at least one menu item before placing the order.', 'error');
@@ -747,8 +1016,13 @@ function PunchOrderContent() {
       return;
     }
 
+    if (isDelivery && (!phone || !address)) {
+      notify('Delivery orders need the customer phone number and delivery address.', 'error');
+      return;
+    }
+
     if (!isDineIn) {
-      await placeCounterOrder(name, phone);
+      await placeCounterOrder(name, phone, address);
       return;
     }
 
@@ -835,7 +1109,12 @@ function PunchOrderContent() {
 
     const mergedItems = [...(existingLocal?.items || []), ...newLines];
     const nextSubtotal = mergedItems.reduce((s, it) => s + Number(it.line_total || 0), 0);
-    const nextTotal = Math.max(0, nextSubtotal - Number(existingLocal?.discount_amount || 0));
+    const nextTotal = Math.max(
+      0,
+      nextSubtotal -
+        Number(existingLocal?.discount_amount || 0) +
+        Number(existingLocal?.service_charge || 0)
+    );
 
     const nowIso = new Date().toISOString();
     const localRecord: LocalOrderRecord = {
@@ -890,7 +1169,7 @@ function PunchOrderContent() {
     }
   };
 
-  /* ---------------- settle bill (unchanged logic) ---------------- */
+  /* ---------------- settle bill ---------------- */
 
   const handleSettleBill = async () => {
     if (!selectedTableId || !activeOrder) return;
@@ -900,12 +1179,14 @@ function PunchOrderContent() {
     const closeArgs = {
       p_table_id: selectedTableId,
       p_payment_method: paymentMethod,
-      p_discount_amount: Number(discountInput || 0),
-      p_service_charge: 0,
+      p_discount_amount: settleDiscount,
+      p_service_charge: settleService,
       p_tax_amount: 0,
     };
 
     const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+    const settledOrderId = activeOrder.id;
+    const settledReceipt = activeOrder.receipt_number;
 
     if (isOnline) {
       const { error } = await supabase.rpc('close_table_order', closeArgs);
@@ -916,21 +1197,22 @@ function PunchOrderContent() {
         return;
       }
 
-      setDiscountInput(0);
+      resetSettleCharges();
       setCustomerName('');
       setCustomerPhone('');
-      notify(`Bill ${activeOrder.receipt_number} settled & table freed.`);
+      notify(`Bill ${settledReceipt} settled & table freed.`);
+      setLastPlaced({ id: settledOrderId, receipt: settledReceipt });
       await Promise.all([loadTables(), loadTableOrder(selectedTableId)]);
       return;
     }
 
     const existingLocal = await offlineDb.local_orders.get(activeOrder.id);
     if (existingLocal) {
-      const disc = Number(discountInput || 0);
       await offlineDb.local_orders.put({
         ...existingLocal,
-        discount_amount: disc,
-        total_amount: Math.max(0, Number(existingLocal.subtotal || 0) - disc),
+        discount_amount: settleDiscount,
+        service_charge: settleService,
+        total_amount: Math.max(0, Number(existingLocal.subtotal || 0) - settleDiscount + settleService),
         payment_status: 'paid',
         payment_method: paymentMethod,
         status: 'closed',
@@ -950,10 +1232,11 @@ function PunchOrderContent() {
     });
 
     setSettling(false);
-    setDiscountInput(0);
+    resetSettleCharges();
     setCustomerName('');
     setCustomerPhone('');
-    notify(`Bill ${activeOrder.receipt_number} settled offline & queued for sync.`);
+    notify(`Bill ${settledReceipt} settled offline & queued for sync.`);
+    setLastPlaced({ id: settledOrderId, receipt: settledReceipt });
     await Promise.all([loadTables(), loadTableOrder(selectedTableId)]);
     await flushSyncOutbox();
   };
@@ -966,10 +1249,21 @@ function PunchOrderContent() {
     ? 'Punch Order & Generate KOT'
     : orderType === 'takeaway'
     ? 'Place Takeaway Order'
+    : orderType === 'delivery'
+    ? 'Place Delivery Order'
     : 'Place Walk-In Order';
 
-  const submitDisabled =
-    submitting || cart.length === 0 || (isDineIn && !selectedTableId);
+  const submitDisabled = submitting || cart.length === 0 || (isDineIn && !selectedTableId);
+
+  const cartSubtitle = isDineIn
+    ? currentTable
+      ? `${currentTable.table_number} — ${currentTable.table_name}`
+      : 'No table selected'
+    : orderType === 'takeaway'
+    ? 'Takeaway / collection order'
+    : orderType === 'delivery'
+    ? 'Home delivery order'
+    : 'Walk-in counter order';
 
   /* ---------------- render ---------------- */
 
@@ -1024,18 +1318,16 @@ function PunchOrderContent() {
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3">
           <div className="text-xs">
             <span className="font-mono font-extrabold text-amber-700">{lastPlaced.receipt}</span>{' '}
-            <span className="text-slate-500">is with the kitchen. Print slips:</span>
+            <span className="text-slate-500">is ready to print:</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() =>
-                window.open(`/print/online/${lastPlaced.id}`, '_blank', 'width=380,height=700')
-              }
+              onClick={() => openReceiptWindow(lastPlaced.id)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800"
             >
               <Printer className="h-3.5 w-3.5" />
-              <span>Print bill (customer + accounts)</span>
+              <span>Print receipt</span>
             </button>
             <button
               type="button"
@@ -1178,6 +1470,11 @@ function PunchOrderContent() {
                       <div className="mt-2.5 flex items-center justify-between gap-2">
                         <span className="text-sm font-extrabold text-slate-900">
                           Rs. {Number(currentVar?.price ?? item.base_price).toLocaleString()}
+                          {Number(currentVar?.original) > Number(currentVar?.price) && (
+                            <s className="ml-1 text-[11px] font-medium text-slate-400">
+                              {Number(currentVar?.original).toLocaleString()}
+                            </s>
+                          )}
                         </span>
                         <button
                           type="button"
@@ -1203,13 +1500,13 @@ function PunchOrderContent() {
         >
           {/* Order details: type, table, customer */}
           <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
-            <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
+            <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1">
               {ORDER_TYPES.map(({ value, label, icon: Icon }) => (
                 <button
                   key={value}
                   type="button"
                   onClick={() => handleOrderTypeChange(value)}
-                  className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-2.5 text-xs font-extrabold transition ${
+                  className={`flex flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-[11px] font-extrabold transition ${
                     orderType === value
                       ? 'bg-slate-900 text-white shadow'
                       : 'text-slate-600 hover:bg-white'
@@ -1259,6 +1556,7 @@ function PunchOrderContent() {
                 <label className="mb-1 flex items-center gap-1 text-[11px] font-bold text-slate-600">
                   <Phone className="h-3.5 w-3.5" />
                   Phone number
+                  {isDelivery && <span className="text-red-500">*</span>}
                 </label>
                 <input
                   type="tel"
@@ -1272,6 +1570,22 @@ function PunchOrderContent() {
               </div>
             </div>
 
+            {isDelivery && (
+              <div>
+                <label className="mb-1 flex items-center gap-1 text-[11px] font-bold text-slate-600">
+                  <MapPin className="h-3.5 w-3.5" />
+                  Delivery address <span className="text-red-500">*</span>
+                </label>
+                <textarea
+                  value={deliveryAddress}
+                  onChange={(e) => setDeliveryAddress(e.target.value)}
+                  rows={2}
+                  placeholder="House #, street, area, landmark"
+                  className="w-full resize-none rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+            )}
+
             {orderType === 'takeaway' && (
               <p className="text-[11px] text-slate-500">
                 Name or phone is required so the customer can be called when the order is ready.
@@ -1284,15 +1598,7 @@ function PunchOrderContent() {
             <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
               <div className="min-w-0">
                 <h2 className="text-sm font-extrabold text-slate-900">Cart</h2>
-                <p className="truncate text-[11px] text-slate-500">
-                  {isDineIn
-                    ? currentTable
-                      ? `${currentTable.table_number} — ${currentTable.table_name}`
-                      : 'No table selected'
-                    : orderType === 'takeaway'
-                    ? 'Takeaway / collection order'
-                    : 'Walk-in counter order'}
-                </p>
+                <p className="truncate text-[11px] text-slate-500">{cartSubtitle}</p>
               </div>
               <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700">
                 {cartCount} items
@@ -1361,6 +1667,47 @@ function PunchOrderContent() {
               </div>
             )}
 
+            {/* Charges (counter orders) */}
+            {!isDineIn && (
+              <div className="space-y-3 rounded-xl border border-slate-200 p-3">
+                <div className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500">
+                  Charges &amp; discount
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+                  <ChargeField
+                    label="Discount"
+                    mode={discountMode}
+                    value={discountValue}
+                    onModeChange={setDiscountMode}
+                    onValueChange={setDiscountValue}
+                  />
+                  <ChargeField
+                    label="Service charge"
+                    mode={serviceMode}
+                    value={serviceValue}
+                    onModeChange={setServiceMode}
+                    onValueChange={setServiceValue}
+                  />
+                </div>
+                {isDelivery && (
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                      Delivery fee (Rs.)
+                    </label>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      min={0}
+                      value={deliveryFee}
+                      placeholder="0"
+                      onChange={(e) => setDeliveryFee(e.target.value)}
+                      className="h-10 w-full rounded-lg border border-slate-300 px-2.5 text-sm font-semibold focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
             {!isDineIn && (
               <div className="space-y-2 rounded-xl bg-slate-50 p-3">
                 <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
@@ -1375,7 +1722,7 @@ function PunchOrderContent() {
                 {markPaidNow && (
                   <select
                     value={paymentMethod}
-                    onChange={(e) => setPaymentMethod(e.target.value as 'cash' | 'card' | 'bank_transfer')}
+                    onChange={(e) => setPaymentMethod(e.target.value as PayMethod)}
                     className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs font-semibold"
                   >
                     <option value="cash">Cash</option>
@@ -1397,14 +1744,26 @@ function PunchOrderContent() {
               <span>Open hard-copy KOT slip automatically</span>
             </label>
 
-            <div className="flex items-center justify-between border-t border-slate-200 pt-3">
-              <span className="text-xs font-bold text-slate-600">
-                {isDineIn ? 'Punch Subtotal:' : 'Order Total:'}
-              </span>
-              <span className="text-lg font-extrabold text-slate-900">
-                Rs. {cartSubtotal.toLocaleString()}
-              </span>
-            </div>
+            {isDineIn ? (
+              <>
+                <div className="flex items-center justify-between border-t border-slate-200 pt-3">
+                  <span className="text-xs font-bold text-slate-600">Punch Subtotal:</span>
+                  <span className="text-lg font-extrabold text-slate-900">{money(cartSubtotal)}</span>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Discount &amp; service charge for dine-in are applied when you settle the bill.
+                </p>
+              </>
+            ) : (
+              <TotalsBox
+                subtotal={cartSubtotal}
+                discount={counterDiscount}
+                service={counterService}
+                delivery={counterDelivery}
+                total={counterTotal}
+                totalLabel="Order total"
+              />
+            )}
 
             <button
               type="button"
@@ -1439,9 +1798,7 @@ function PunchOrderContent() {
 
                   <button
                     type="button"
-                    onClick={() =>
-                      window.open(`/print/dine-in/${activeOrder.id}`, '_blank', 'width=380,height=650')
-                    }
+                    onClick={printDineInBill}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800 hover:bg-slate-100"
                   >
                     <Printer className="h-3.5 w-3.5" />
@@ -1464,50 +1821,52 @@ function PunchOrderContent() {
                 ))}
               </div>
 
-              <div className="space-y-2 border-t border-slate-200 pt-2.5 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Current Bill Total:</span>
-                  <span className="text-sm font-extrabold text-slate-900">
-                    Rs. {Number(activeOrder.total_amount).toLocaleString()}
-                  </span>
+              <div className="space-y-3 border-t border-slate-200 pt-3">
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+                  <ChargeField
+                    label="Discount"
+                    mode={settleDiscountMode}
+                    value={settleDiscountValue}
+                    onModeChange={setSettleDiscountMode}
+                    onValueChange={setSettleDiscountValue}
+                  />
+                  <ChargeField
+                    label="Service charge"
+                    mode={settleServiceMode}
+                    value={settleServiceValue}
+                    onModeChange={setSettleServiceMode}
+                    onValueChange={setSettleServiceValue}
+                  />
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600">
-                      Discount (Rs.)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={discountInput}
-                      onChange={(e) => setDiscountInput(Number(e.target.value))}
-                      className="mt-0.5 h-10 w-full rounded-lg border border-slate-300 px-2 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600">
-                      Payment Method
-                    </label>
-                    <select
-                      value={paymentMethod}
-                      onChange={(e) =>
-                        setPaymentMethod(e.target.value as 'cash' | 'card' | 'bank_transfer')
-                      }
-                      className="mt-0.5 h-10 w-full rounded-lg border border-slate-300 px-2 text-xs font-semibold"
-                    >
-                      <option value="cash">Cash</option>
-                      <option value="card">Card</option>
-                      <option value="bank_transfer">Bank Transfer</option>
-                    </select>
-                  </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                    Payment method
+                  </label>
+                  <select
+                    value={paymentMethod}
+                    onChange={(e) => setPaymentMethod(e.target.value as PayMethod)}
+                    className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs font-semibold"
+                  >
+                    <option value="cash">Cash</option>
+                    <option value="card">Card</option>
+                    <option value="bank_transfer">Bank Transfer</option>
+                  </select>
                 </div>
+
+                <TotalsBox
+                  subtotal={settleSubtotal}
+                  discount={settleDiscount}
+                  service={settleService}
+                  total={settleTotal}
+                  totalLabel="Amount due"
+                />
 
                 <button
                   type="button"
                   disabled={settling}
                   onClick={handleSettleBill}
-                  className="mt-2 flex h-12 w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 text-sm font-extrabold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  className="flex h-12 w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 text-sm font-extrabold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-4 w-4" />
                   <span>{settling ? 'Settling...' : 'Settle & Free Table'}</span>
@@ -1530,7 +1889,7 @@ function PunchOrderContent() {
               <ShoppingBag className="h-4 w-4 text-amber-400" />
               View cart ({cartCount})
             </span>
-            <span>Rs. {cartSubtotal.toLocaleString()}</span>
+            <span>{money(isDineIn ? cartSubtotal : counterTotal)}</span>
           </button>
         </div>
       )}
