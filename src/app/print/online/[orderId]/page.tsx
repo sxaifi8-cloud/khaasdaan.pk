@@ -7,9 +7,20 @@
 
 import React, { useEffect, useState, Suspense } from 'react';
 import { useParams } from 'next/navigation';
-import { Printer, Save, Calculator } from 'lucide-react';
+import { Printer, Save, Calculator, Plus, Trash2 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { offlineDb } from '@/lib/offlineDb';
 import { ReceiptHeader, ReceiptFooter } from '@/components/print/ReceiptBrand';
+
+interface PrintableOnlineOrderItem {
+  id: string;
+  item_name: string;
+  variant_name: string | null;
+  quantity: number;
+  unit_price: number;
+  line_total: number;
+  item_notes: string | null;
+}
 
 interface PrintableOnlineOrder {
   id: string;
@@ -32,15 +43,7 @@ interface PrintableOnlineOrder {
   payment_method: string | null;
   created_at: string;
   bill_print_count?: number | null;
-  order_items: {
-    id: string;
-    item_name: string;
-    variant_name: string | null;
-    quantity: number;
-    unit_price: number;
-    line_total: number;
-    item_notes: string | null;
-  }[];
+  order_items: PrintableOnlineOrderItem[];
 }
 
 const ORDER_FIELDS = `
@@ -107,6 +110,16 @@ function writeLocalCount(id: string, n: number) {
   }
 }
 
+function computeSubtotalFromItems(items: PrintableOnlineOrderItem[]): number {
+  return Math.round(
+    items.reduce((sum, it) => {
+      const qty = Math.max(0, Number(it.quantity || 0));
+      const unit = Math.max(0, Number(it.unit_price || 0));
+      return sum + qty * unit;
+    }, 0)
+  );
+}
+
 function computeNetTotal(
   subtotal: number,
   discount: number,
@@ -123,6 +136,13 @@ function computeNetTotal(
   return Math.max(0, Math.round(raw));
 }
 
+function createTempItemId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 function PrintOnlineContent() {
   const params = useParams<{ orderId: string }>();
   const orderId = params?.orderId;
@@ -133,7 +153,10 @@ function PrintOnlineContent() {
   const [printsBefore, setPrintsBefore] = useState(0);
   const [sessionPrints, setSessionPrints] = useState(0);
 
-  // Editable charge fields (shown only in screen preview, never printed)
+  // Editable items & charges (shown only in screen preview, never printed)
+  const [editableItems, setEditableItems] = useState<PrintableOnlineOrderItem[]>([]);
+  const [removedItemIds, setRemovedItemIds] = useState<string[]>([]);
+  const [newItemIds, setNewItemIds] = useState<string[]>([]);
   const [serviceChargeInput, setServiceChargeInput] = useState<string>('0');
   const [discountInput, setDiscountInput] = useState<string>('0');
   const [deliveryFeeInput, setDeliveryFeeInput] = useState<string>('0');
@@ -141,7 +164,20 @@ function PrintOnlineContent() {
   const [savingCharges, setSavingCharges] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
+  const liveSubtotal = computeSubtotalFromItems(editableItems);
+
   const syncEditorFromOrder = (row: PrintableOnlineOrder) => {
+    setEditableItems(
+      (row.order_items || []).map((it) => ({
+        ...it,
+        quantity: Number(it.quantity || 1),
+        unit_price: Number(it.unit_price || 0),
+        line_total:
+          Number(it.line_total) || Number(it.quantity || 1) * Number(it.unit_price || 0),
+      }))
+    );
+    setRemovedItemIds([]);
+    setNewItemIds([]);
     setServiceChargeInput(String(Number(row.service_charge || 0)));
     setDiscountInput(String(Number(row.discount_amount || 0)));
     setDeliveryFeeInput(String(Number(row.delivery_fee || 0)));
@@ -225,11 +261,91 @@ function PrintOnlineContent() {
   const serviceCharge = Number(order.service_charge || 0);
   const deliveryFee = Number(order.delivery_fee || 0);
 
+  const refreshAutoTotalWith = (
+    itemsList: PrintableOnlineOrderItem[],
+    svcStr: string,
+    discStr: string,
+    delStr: string
+  ) => {
+    const sub = computeSubtotalFromItems(itemsList);
+    setTotalInput(
+      String(
+        computeNetTotal(
+          sub,
+          Number(discStr || 0),
+          Number(svcStr || 0),
+          Number(delStr || 0),
+          order.tax_amount
+        )
+      )
+    );
+  };
+
+  const handleItemFieldChange = (
+    index: number,
+    field: keyof PrintableOnlineOrderItem,
+    rawValue: string
+  ) => {
+    const nextItems = editableItems.map((item, idx) => {
+      if (idx !== index) return item;
+      if (field === 'quantity') {
+        const qty = Math.max(0, Number(rawValue || 0));
+        return { ...item, quantity: qty, line_total: Math.round(qty * Number(item.unit_price || 0)) };
+      }
+      if (field === 'unit_price') {
+        const unit = Math.max(0, Number(rawValue || 0));
+        return { ...item, unit_price: unit, line_total: Math.round(Number(item.quantity || 0) * unit) };
+      }
+      if (field === 'variant_name' || field === 'item_notes') {
+        return { ...item, [field]: rawValue.trim() ? rawValue : null };
+      }
+      return { ...item, [field]: rawValue };
+    });
+
+    setEditableItems(nextItems);
+    refreshAutoTotalWith(nextItems, serviceChargeInput, discountInput, deliveryFeeInput);
+    setSaveMessage(null);
+  };
+
+  const handleAddItem = () => {
+    const id = createTempItemId();
+    const nextItems: PrintableOnlineOrderItem[] = [
+      ...editableItems,
+      {
+        id,
+        item_name: 'New Item',
+        variant_name: null,
+        quantity: 1,
+        unit_price: 0,
+        line_total: 0,
+        item_notes: null,
+      },
+    ];
+    setEditableItems(nextItems);
+    setNewItemIds((prev) => [...prev, id]);
+    refreshAutoTotalWith(nextItems, serviceChargeInput, discountInput, deliveryFeeInput);
+    setSaveMessage(null);
+  };
+
+  const handleRemoveItem = (index: number) => {
+    const target = editableItems[index];
+    if (!target) return;
+    if (!newItemIds.includes(target.id)) {
+      setRemovedItemIds((prev) => (prev.includes(target.id) ? prev : [...prev, target.id]));
+    } else {
+      setNewItemIds((prev) => prev.filter((id) => id !== target.id));
+    }
+    const nextItems = editableItems.filter((_, idx) => idx !== index);
+    setEditableItems(nextItems);
+    refreshAutoTotalWith(nextItems, serviceChargeInput, discountInput, deliveryFeeInput);
+    setSaveMessage(null);
+  };
+
   const handleRecalculateTotal = () => {
     const svc = Math.max(0, Number(serviceChargeInput || 0));
     const disc = Math.max(0, Number(discountInput || 0));
     const del = Math.max(0, Number(deliveryFeeInput || 0));
-    const calc = computeNetTotal(order.subtotal, disc, svc, del, order.tax_amount);
+    const calc = computeNetTotal(liveSubtotal, disc, svc, del, order.tax_amount);
     setTotalInput(String(calc));
     setSaveMessage(null);
   };
@@ -239,20 +355,66 @@ function PrintOnlineContent() {
     setSavingCharges(true);
     setSaveMessage(null);
 
+    const normalizedItems: PrintableOnlineOrderItem[] = editableItems.map((it) => {
+      const qty = Math.max(0, Number(it.quantity || 0));
+      const unit = Math.max(0, Number(it.unit_price || 0));
+      return {
+        ...it,
+        item_name: (it.item_name || '').trim() || 'Item',
+        variant_name: it.variant_name ? it.variant_name.trim() || null : null,
+        quantity: qty,
+        unit_price: unit,
+        line_total: Math.round(qty * unit),
+        item_notes: it.item_notes ? it.item_notes.trim() || null : null,
+      };
+    });
+
+    const nextSubtotal = computeSubtotalFromItems(normalizedItems);
     const svc = Math.max(0, Number(serviceChargeInput || 0));
     const disc = Math.max(0, Number(discountInput || 0));
     const del = Math.max(0, Number(deliveryFeeInput || 0));
     const nextTotal =
       totalInput.trim() !== '' && !Number.isNaN(Number(totalInput))
         ? Math.max(0, Math.round(Number(totalInput)))
-        : computeNetTotal(order.subtotal, disc, svc, del, order.tax_amount);
+        : computeNetTotal(nextSubtotal, disc, svc, del, order.tax_amount);
 
     try {
       const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
       if (isOnline) {
+        if (removedItemIds.length > 0) {
+          await supabase.from('order_items').delete().in('id', removedItemIds);
+        }
+
+        for (const item of normalizedItems) {
+          if (newItemIds.includes(item.id)) {
+            await supabase.from('order_items').insert({
+              order_id: order.id,
+              item_name: item.item_name,
+              variant_name: item.variant_name,
+              quantity: item.quantity,
+              unit_price: item.unit_price,
+              line_total: item.line_total,
+              item_notes: item.item_notes,
+            });
+          } else {
+            await supabase
+              .from('order_items')
+              .update({
+                item_name: item.item_name,
+                variant_name: item.variant_name,
+                quantity: item.quantity,
+                unit_price: item.unit_price,
+                line_total: item.line_total,
+                item_notes: item.item_notes,
+              })
+              .eq('id', item.id);
+          }
+        }
+
         const res = await supabase
           .from('orders')
           .update({
+            subtotal: nextSubtotal,
             service_charge: svc,
             discount_amount: disc,
             delivery_fee: del,
@@ -264,6 +426,7 @@ function PrintOnlineContent() {
           await supabase
             .from('orders')
             .update({
+              subtotal: nextSubtotal,
               discount_amount: disc,
               delivery_fee: del,
               total_amount: nextTotal,
@@ -272,16 +435,30 @@ function PrintOnlineContent() {
         }
       }
 
+      const existingLocal = await offlineDb.local_orders.get(order.id);
+      if (existingLocal) {
+        await offlineDb.local_orders.update(order.id, {
+          subtotal: nextSubtotal,
+          service_charge: svc,
+          discount_amount: disc,
+          total_amount: nextTotal,
+          ...({ delivery_fee: del } as Record<string, number>),
+          items: normalizedItems as any,
+        });
+      }
+
       const updated: PrintableOnlineOrder = {
         ...order,
+        subtotal: nextSubtotal,
         service_charge: svc,
         discount_amount: disc,
         delivery_fee: del,
         total_amount: nextTotal,
+        order_items: normalizedItems,
       };
       setOrder(updated);
       syncEditorFromOrder(updated);
-      setSaveMessage('Bill updated for printing.');
+      setSaveMessage('Items & charges updated for printing.');
     } catch {
       setSaveMessage('Could not save changes. Please try again.');
     } finally {
@@ -324,17 +501,95 @@ function PrintOnlineContent() {
           </button>
         </div>
 
-        {/* Editable Charges Panel (never shown on printed slip) */}
+        {/* Editable Items & Charges Panel (never shown on printed slip) */}
         <form
           onSubmit={handleSaveCharges}
-          className="space-y-2 rounded-lg border border-slate-300 bg-white p-2.5 text-xs shadow-sm"
+          className="space-y-2.5 rounded-lg border border-slate-300 bg-white p-2.5 text-xs shadow-sm"
         >
           <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
-            <span className="font-bold text-slate-800">Edit Charges Before Print</span>
-            <span className="text-[11px] text-slate-500">Sub: {rs(order.subtotal)}</span>
+            <span className="font-bold text-slate-800">Edit Items &amp; Charges</span>
+            <span className="text-[11px] font-semibold text-slate-600">
+              Sub: {rs(liveSubtotal)}
+            </span>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
+          {/* Item Rows Editor */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-slate-700">
+                Items ({editableItems.length})
+              </span>
+              <button
+                type="button"
+                onClick={handleAddItem}
+                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                <Plus className="h-3 w-3" />
+                <span>Add Item</span>
+              </button>
+            </div>
+
+            <div className="max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
+              {editableItems.map((item, index) => (
+                <div
+                  key={item.id}
+                  className="space-y-1 rounded border border-slate-200 bg-slate-50 p-1.5"
+                >
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      aria-label="Item name"
+                      placeholder="Item name"
+                      value={item.item_name}
+                      onChange={(e) => handleItemFieldChange(index, 'item_name', e.target.value)}
+                      className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold text-slate-900"
+                    />
+                    <button
+                      type="button"
+                      aria-label="Remove item"
+                      onClick={() => handleRemoveItem(index)}
+                      className="rounded border border-rose-200 bg-white p-1 text-rose-600 hover:bg-rose-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1">
+                    <input
+                      type="text"
+                      aria-label="Variant"
+                      placeholder="Variant"
+                      value={item.variant_name || ''}
+                      onChange={(e) => handleItemFieldChange(index, 'variant_name', e.target.value)}
+                      className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-800"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      aria-label="Quantity"
+                      placeholder="Qty"
+                      value={String(item.quantity)}
+                      onChange={(e) => handleItemFieldChange(index, 'quantity', e.target.value)}
+                      className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-900"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      aria-label="Unit price"
+                      placeholder="Rate"
+                      value={String(item.unit_price)}
+                      onChange={(e) => handleItemFieldChange(index, 'unit_price', e.target.value)}
+                      className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-900"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 border-t border-slate-100 pt-2">
             <label className="block">
               <span className="mb-0.5 block text-[11px] font-semibold text-slate-600">
                 Service Charge
@@ -347,17 +602,7 @@ function PrintOnlineContent() {
                 onChange={(e) => {
                   const val = e.target.value;
                   setServiceChargeInput(val);
-                  setTotalInput(
-                    String(
-                      computeNetTotal(
-                        order.subtotal,
-                        Number(discountInput || 0),
-                        Number(val || 0),
-                        Number(deliveryFeeInput || 0),
-                        order.tax_amount
-                      )
-                    )
-                  );
+                  refreshAutoTotalWith(editableItems, val, discountInput, deliveryFeeInput);
                 }}
                 className="w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-900"
               />
@@ -375,17 +620,7 @@ function PrintOnlineContent() {
                 onChange={(e) => {
                   const val = e.target.value;
                   setDiscountInput(val);
-                  setTotalInput(
-                    String(
-                      computeNetTotal(
-                        order.subtotal,
-                        Number(val || 0),
-                        Number(serviceChargeInput || 0),
-                        Number(deliveryFeeInput || 0),
-                        order.tax_amount
-                      )
-                    )
-                  );
+                  refreshAutoTotalWith(editableItems, serviceChargeInput, val, deliveryFeeInput);
                 }}
                 className="w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-900"
               />
@@ -403,17 +638,7 @@ function PrintOnlineContent() {
                 onChange={(e) => {
                   const val = e.target.value;
                   setDeliveryFeeInput(val);
-                  setTotalInput(
-                    String(
-                      computeNetTotal(
-                        order.subtotal,
-                        Number(discountInput || 0),
-                        Number(serviceChargeInput || 0),
-                        Number(val || 0),
-                        order.tax_amount
-                      )
-                    )
-                  );
+                  refreshAutoTotalWith(editableItems, serviceChargeInput, discountInput, val);
                 }}
                 className="w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-900"
               />
@@ -450,7 +675,7 @@ function PrintOnlineContent() {
               className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
             >
               <Save className="h-3 w-3" />
-              <span>{savingCharges ? 'Saving...' : 'Save Charges'}</span>
+              <span>{savingCharges ? 'Saving...' : 'Save Changes'}</span>
             </button>
           </div>
 
