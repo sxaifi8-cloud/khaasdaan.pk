@@ -139,7 +139,8 @@ function PrintDineInContent() {
   const [sessionPrints, setSessionPrints] = useState(0);
   const [isLocalOrder, setIsLocalOrder] = useState(false);
 
-  // Editable items & charges (shown only in screen preview, never printed)
+  // Editable items, waiter & charges (shown only in screen preview, never printed)
+  const [waiterInput, setWaiterInput] = useState<string>('');
   const [editableItems, setEditableItems] = useState<PrintableOrderItem[]>([]);
   const [removedItemIds, setRemovedItemIds] = useState<string[]>([]);
   const [newItemIds, setNewItemIds] = useState<string[]>([]);
@@ -157,6 +158,7 @@ function PrintDineInContent() {
     const svc = Number(row.service_charge || 0);
     const del = Number(row.delivery_fee || 0);
     const tot = Number(row.total_amount || 0);
+    setWaiterInput(row.punched_by || '');
     setEditableItems(
       (row.order_items || []).map((it) => ({
         ...it,
@@ -272,6 +274,7 @@ function PrintDineInContent() {
   const discount = Number(order.discount_amount || 0);
   const serviceCharge = Number(order.service_charge || 0);
   const deliveryFee = Number(order.delivery_fee || 0);
+  const activeWaiterName = (waiterInput || order.punched_by || '').trim();
 
   const refreshAutoTotalWith = (
     itemsList: PrintableOrderItem[],
@@ -367,6 +370,7 @@ function PrintDineInContent() {
     setSavingCharges(true);
     setSaveMessage(null);
 
+    const normalizedWaiter = waiterInput.trim() || null;
     const normalizedItems: PrintableOrderItem[] = editableItems.map((it) => {
       const qty = Math.max(0, Number(it.quantity || 0));
       const unit = Math.max(0, Number(it.unit_price || 0));
@@ -390,7 +394,8 @@ function PrintDineInContent() {
         ? Math.max(0, Math.round(Number(totalInput)))
         : computeNetTotal(nextSubtotal, disc, svc, del, order.tax_amount);
 
-    const payload: Record<string, number> = {
+    const payload: Record<string, number | string | null> = {
+      punched_by: normalizedWaiter,
       subtotal: nextSubtotal,
       discount_amount: disc,
       service_charge: svc,
@@ -436,6 +441,7 @@ function PrintDineInContent() {
           await supabase
             .from('orders')
             .update({
+              punched_by: normalizedWaiter,
               subtotal: nextSubtotal,
               discount_amount: disc,
               service_charge: svc,
@@ -448,6 +454,7 @@ function PrintDineInContent() {
       const existingLocal = await offlineDb.local_orders.get(order.id);
       if (existingLocal) {
         await offlineDb.local_orders.update(order.id, {
+          punched_by: normalizedWaiter ?? existingLocal.punched_by,
           subtotal: nextSubtotal,
           discount_amount: disc,
           service_charge: svc,
@@ -461,6 +468,7 @@ function PrintDineInContent() {
 
       const updatedOrder: PrintableDineInOrder = {
         ...order,
+        punched_by: normalizedWaiter,
         subtotal: nextSubtotal,
         discount_amount: disc,
         service_charge: svc,
@@ -470,7 +478,7 @@ function PrintDineInContent() {
       };
       setOrder(updatedOrder);
       syncEditorFromOrder(updatedOrder);
-      setSaveMessage('Items & charges updated for printing.');
+      setSaveMessage('Waiter, items & charges updated for printing.');
     } catch {
       setSaveMessage('Could not save changes. Please try again.');
     } finally {
@@ -493,8 +501,22 @@ function PrintDineInContent() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-200 p-4 print:min-h-0 print:bg-white print:p-0">
-      <div className="mx-auto mb-4 w-[80mm] space-y-2.5 print:hidden">
+    <div className="min-h-screen bg-slate-200 p-3 print:min-h-0 print:bg-white print:p-0">
+      <style>{`
+        @media print {
+          html, body {
+            margin: 0 !important;
+            padding: 0 !important;
+            background: #fff !important;
+          }
+          @page {
+            size: 80mm auto;
+            margin: 0mm;
+          }
+        }
+      `}</style>
+
+      <div className="mx-auto mb-3 w-[80mm] space-y-2 print:hidden">
         <div className="flex items-center justify-between">
           <button
             type="button"
@@ -513,20 +535,36 @@ function PrintDineInContent() {
           </button>
         </div>
 
-        {/* Editable Items & Charges Panel (never shown on printed slip) */}
+        {/* Editable Items, Waiter & Charges Panel (never shown on printed slip) */}
         <form
           onSubmit={handleSaveChanges}
-          className="space-y-2.5 rounded-lg border border-slate-300 bg-white p-2.5 text-xs shadow-sm"
+          className="space-y-2 rounded-lg border border-slate-300 bg-white p-2.5 text-xs shadow-sm"
         >
           <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
-            <span className="font-bold text-slate-800">Edit Items &amp; Charges</span>
+            <span className="font-bold text-slate-800">Edit Waiter, Items &amp; Charges</span>
             <span className="text-[11px] font-semibold text-slate-600">
               Sub: {rs(liveSubtotal)}
             </span>
           </div>
 
+          <label className="block">
+            <span className="mb-0.5 block text-[11px] font-semibold text-slate-600">
+              Waiter / Server Name
+            </span>
+            <input
+              type="text"
+              placeholder="Enter waiter name..."
+              value={waiterInput}
+              onChange={(e) => {
+                setWaiterInput(e.target.value);
+                setSaveMessage(null);
+              }}
+              className="w-full rounded border border-slate-300 px-2 py-1 text-xs font-medium text-slate-900"
+            />
+          </label>
+
           {/* Item Rows Editor */}
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-700">
                 Items ({editableItems.length})
@@ -707,37 +745,37 @@ function PrintDineInContent() {
       </div>
 
       {/* ---------------- SINGLE CUSTOMER RECEIPT SLIP ---------------- */}
-      <div className="mx-auto w-[80mm] bg-white p-3 font-mono text-[11px] leading-snug text-black shadow print:shadow-none">
-        <div className="mb-1.5 flex items-center justify-between border-b border-black pb-1 text-[10px] font-extrabold uppercase">
+      <div className="mx-auto w-[80mm] bg-white p-2 font-mono text-[11px] leading-tight text-black shadow print:m-0 print:p-1.5 print:shadow-none">
+        <div className="mb-1 flex items-center justify-between border-b border-black pb-0.5 text-[10px] font-extrabold uppercase">
           <span>Customer copy</span>
           <span>{copyTag}</span>
         </div>
 
         {printNo > 0 && (
-          <div className="mb-1.5 border-2 border-black py-0.5 text-center text-xs font-black tracking-widest">
+          <div className="mb-1 border-2 border-black py-0.5 text-center text-xs font-black tracking-widest">
             *** REPRINT ***
           </div>
         )}
 
-        <div className="mb-2 border-2 border-black bg-black py-1 text-center text-xs font-extrabold tracking-wider text-white print:bg-white print:text-black">
+        <div className="mb-1.5 border-2 border-black bg-black py-0.5 text-center text-xs font-extrabold tracking-wider text-white print:bg-white print:text-black">
           *** DINE-IN TABLE ***
         </div>
 
         <ReceiptHeader receiptNumber={order.receipt_number} dateText={formattedDate} />
 
-        <div className="space-y-0.5 border-b border-dashed border-black py-2">
+        <div className="space-y-0.5 border-b border-dashed border-black py-1.5">
           <div>
             <strong>Table:</strong> {order.table_label || 'Dine-In'}
           </div>
-          {order.punched_by && (
+          {activeWaiterName && (
             <div>
-              <strong>Server:</strong> {order.punched_by}
+              <strong>Waiter:</strong> {activeWaiterName}
             </div>
           )}
         </div>
 
-        <div className="space-y-1.5 border-b border-dashed border-black py-2">
-          <div className="flex justify-between border-b border-black pb-1 text-[10px] font-bold">
+        <div className="space-y-1 border-b border-dashed border-black py-1.5">
+          <div className="flex justify-between border-b border-black pb-0.5 text-[10px] font-bold">
             <span>ITEM</span>
             <span>AMOUNT</span>
           </div>
@@ -756,7 +794,7 @@ function PrintDineInContent() {
           ))}
         </div>
 
-        <div className="space-y-1 pt-2">
+        <div className="space-y-0.5 pt-1.5">
           <div className="flex justify-between gap-2">
             <span>Subtotal</span>
             <span className="shrink-0">{rs(order.subtotal)}</span>
@@ -795,19 +833,19 @@ function PrintDineInContent() {
             <span className="shrink-0">{rs(order.total_amount)}</span>
           </div>
 
-          <div className="pt-1 text-[10px]">
+          <div className="pt-0.5 text-[10px]">
             Status: <strong>{order.payment_status.toUpperCase()}</strong>
             {order.payment_method ? ` (${order.payment_method.replace('_', ' ')})` : ''}
           </div>
         </div>
 
         {discount > 0 && (
-          <div className="mt-2 border-2 border-black px-1.5 py-1 text-center text-[10px] font-black">
+          <div className="mt-1.5 border-2 border-black px-1.5 py-0.5 text-center text-[10px] font-black">
             DISCOUNT GIVEN: {rs(discount)}
           </div>
         )}
 
-        <div className="mt-3 space-y-0.5 border-t border-dashed border-black pt-2 text-center text-[10px]">
+        <div className="mt-1.5 space-y-0.5 border-t border-dashed border-black pt-1 text-center text-[10px]">
           <ReceiptFooter message="Thank you for dining with us!" />
           <div>Printed {printedAt}</div>
         </div>

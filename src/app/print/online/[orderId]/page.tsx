@@ -481,8 +481,22 @@ function PrintOnlineContent() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-200 p-4 print:min-h-0 print:bg-white print:p-0">
-      <div className="mx-auto mb-4 w-[80mm] space-y-2.5 print:hidden">
+    <div className="min-h-screen bg-slate-200 p-3 print:min-h-0 print:bg-white print:p-0">
+      <style>{`
+        @media print {
+          html, body {
+            margin: 0 !important;
+            padding: 0 !important;
+            background: #fff !important;
+          }
+          @page {
+            size: 80mm auto;
+            margin: 0mm;
+          }
+        }
+      `}</style>
+
+      <div className="mx-auto mb-3 w-[80mm] space-y-2 print:hidden">
         <div className="flex items-center justify-between">
           <button
             type="button"
@@ -504,7 +518,7 @@ function PrintOnlineContent() {
         {/* Editable Items & Charges Panel (never shown on printed slip) */}
         <form
           onSubmit={handleSaveCharges}
-          className="space-y-2.5 rounded-lg border border-slate-300 bg-white p-2.5 text-xs shadow-sm"
+          className="space-y-2 rounded-lg border border-slate-300 bg-white p-2.5 text-xs shadow-sm"
         >
           <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
             <span className="font-bold text-slate-800">Edit Items &amp; Charges</span>
@@ -514,7 +528,7 @@ function PrintOnlineContent() {
           </div>
 
           {/* Item Rows Editor */}
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-700">
                 Items ({editableItems.length})
@@ -695,25 +709,25 @@ function PrintOnlineContent() {
       </div>
 
       {/* ---------------- SINGLE CUSTOMER RECEIPT SLIP ---------------- */}
-      <div className="mx-auto w-[80mm] bg-white p-3 font-mono text-[11px] leading-snug text-black shadow print:shadow-none">
-        <div className="mb-1.5 flex items-center justify-between border-b border-black pb-1 text-[10px] font-extrabold uppercase">
+      <div className="mx-auto w-[80mm] bg-white p-2 font-mono text-[11px] leading-tight text-black shadow print:m-0 print:p-1.5 print:shadow-none">
+        <div className="mb-1 flex items-center justify-between border-b border-black pb-0.5 text-[10px] font-extrabold uppercase">
           <span>Customer copy</span>
           <span>{copyTag}</span>
         </div>
 
         {printNo > 0 && (
-          <div className="mb-1.5 border-2 border-black py-0.5 text-center text-xs font-black tracking-widest">
+          <div className="mb-1 border-2 border-black py-0.5 text-center text-xs font-black tracking-widest">
             *** REPRINT ***
           </div>
         )}
 
-        <div className="mb-2 border-2 border-black bg-black py-1 text-center text-xs font-extrabold tracking-wider text-white print:bg-white print:text-black">
+        <div className="mb-1.5 border-2 border-black bg-black py-0.5 text-center text-xs font-extrabold tracking-wider text-white print:bg-white print:text-black">
           *** {topBannerLabel} ***
         </div>
 
         <ReceiptHeader receiptNumber={order.receipt_number} dateText={formattedDate} />
 
-        <div className="space-y-0.5 border-b border-dashed border-black py-2">
+        <div className="space-y-0.5 border-b border-dashed border-black py-1.5">
           <div>
             <strong>Source:</strong> {order.channel.replace('_', ' ').toUpperCase()}
           </div>
@@ -752,8 +766,8 @@ function PrintOnlineContent() {
           )}
         </div>
 
-        <div className="space-y-1.5 border-b border-dashed border-black py-2">
-          <div className="flex justify-between border-b border-black pb-1 text-[10px] font-bold">
+        <div className="space-y-1 border-b border-dashed border-black py-1.5">
+          <div className="flex justify-between border-b border-black pb-0.5 text-[10px] font-bold">
             <span>ITEM</span>
             <span>AMOUNT</span>
           </div>
@@ -772,7 +786,7 @@ function PrintOnlineContent() {
           ))}
         </div>
 
-        <div className="space-y-1 pt-2">
+        <div className="space-y-0.5 pt-1.5">
           <div className="flex justify-between gap-2">
             <span>Subtotal</span>
             <span className="shrink-0">{rs(order.subtotal)}</span>
@@ -811,19 +825,19 @@ function PrintOnlineContent() {
             <span className="shrink-0">{rs(order.total_amount)}</span>
           </div>
 
-          <div className="pt-1 text-[10px]">
+          <div className="pt-0.5 text-[10px]">
             Payment: <strong>{order.payment_status.toUpperCase()}</strong>
             {order.payment_method ? ` (${order.payment_method.replace('_', ' ')})` : ''}
           </div>
         </div>
 
         {discount > 0 && (
-          <div className="mt-2 border-2 border-black px-1.5 py-1 text-center text-[10px] font-black">
+          <div className="mt-1.5 border-2 border-black px-1.5 py-0.5 text-center text-[10px] font-black">
             DISCOUNT GIVEN: {rs(discount)}
           </div>
         )}
 
-        <div className="mt-3 space-y-0.5 border-t border-dashed border-black pt-2 text-center text-[10px]">
+        <div className="mt-1.5 space-y-0.5 border-t border-dashed border-black pt-1 text-center text-[10px]">
           <ReceiptFooter message="Thank you for ordering with us!" />
           <div>Printed {printedAt}</div>
         </div>

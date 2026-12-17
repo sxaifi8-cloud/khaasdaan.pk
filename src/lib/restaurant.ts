@@ -16,7 +16,7 @@ export const RESTAURANT = {
 
   // Put a black-and-white logo in public/receipt-logo.png, then set this to '/receipt-logo.png'.
   // While it is null the receipt prints the name in a bold text block instead.
-  logoSrc: null as string | null,
+  logoSrc: '/receipt-logo.png' as string | null,
 
   thankYou: 'Thank you for choosing Khaasdaan!',
   feedbackLine: 'Your feedback helps us serve you better.',
