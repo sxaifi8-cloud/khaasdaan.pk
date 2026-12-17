@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 
@@ -22,27 +22,38 @@ type ReturnSlip = {
   }[];
 };
 
-export default function ReturnSlipPage() {
+function ReturnSlipContent() {
   const { returnId } = useParams<{ returnId: string }>();
   const [slip, setSlip] = useState<ReturnSlip | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (!returnId) return;
+
+    let active = true;
     async function load() {
       const { data: head, error: headError } = await supabase
         .from('sale_returns')
         .select('*')
         .eq('id', returnId)
         .single();
+      if (!active) return;
       if (headError) return setError(headError.message);
+
       const { data: lines, error: lineError } = await supabase
         .from('sale_return_items')
         .select('*')
         .eq('return_id', returnId);
+      if (!active) return;
       if (lineError) return setError(lineError.message);
+
       setSlip({ ...head, sale_return_items: lines ?? [] } as ReturnSlip);
     }
+
     load();
+    return () => {
+      active = false;
+    };
   }, [returnId]);
 
   if (error) return <p className="p-4 text-red-700">{error}</p>;
@@ -95,5 +106,13 @@ export default function ReturnSlipPage() {
         <a className="rounded border px-4 py-2" href="/pos/returns">New Return</a>
       </div>
     </main>
+  );
+}
+
+export default function ReturnSlipPage() {
+  return (
+    <Suspense fallback={<p className="p-4">Loading...</p>}>
+      <ReturnSlipContent />
+    </Suspense>
   );
 }
