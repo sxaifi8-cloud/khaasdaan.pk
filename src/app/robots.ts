@@ -9,6 +9,6 @@ export default function robots(): MetadataRoute.Robots {
         disallow: ['/pos', '/pos/', '/admin', '/admin/', '/kitchen', '/kitchen/', '/print', '/print/'],
       },
     ],
-    sitemap: 'https://www.khaasdaan.pk/sitemap.xml',
+    sitemap: 'https://www.khaasdaan.com/sitemap.xml',
   };
 }

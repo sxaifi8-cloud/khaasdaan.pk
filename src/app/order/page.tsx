@@ -512,7 +512,7 @@ export default function CustomerStorefrontPage() {
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4">
             <div>
               <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
-                www.khaasdaan.pk • Online Ordering
+                www.khaasdaan.com • Online Ordering
               </span>
               <h1 className="mt-1 text-xl font-extrabold text-slate-900">
                 Khaasdaan Online Menu &amp; Delivery

@@ -263,12 +263,12 @@ export default function PosCommandCenterPage() {
       shortcut: 'F7',
     },
     {
-      title: 'Public Website (khaasdaan.pk)',
+      title: 'Public Website (khaasdaan.com)',
       subtitle: 'Live customer ordering storefront & menu preview',
       href: '/',
       icon: Store,
       accent: 'text-slate-700 bg-slate-100 border-slate-300',
-      badge: 'khaasdaan.pk',
+      badge: 'khaasdaan.com',
       shortcut: 'F8',
     },
   ];
@@ -308,7 +308,7 @@ export default function PosCommandCenterPage() {
                   KHAASDAAN POS
                 </h1>
                 <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600 border border-slate-200">
-                  khaasdaan.pk
+                  khaasdaan.com
                 </span>
               </div>
               <p className="text-xs text-slate-500">

@@ -203,7 +203,7 @@ export default function AdminSettingsPage() {
               Staff Roles &amp; PIN Management
             </h1>
             <p className="text-xs text-slate-500">
-              Manage POS staff accounts, role permissions, and 4–6 digit login PINs for Khaasdaan.pk
+           Manage POS staff accounts, role permissions, and 4-6 digit login PINs for Khaasdaan.com
             </p>
           </div>
         </div>

@@ -60,8 +60,7 @@ export function PublicSiteChrome({ children }: { children: React.ReactNode }) {
                 KHAASDAAN
               </div>
               <div className="truncate text-[10px] font-medium text-amber-300 sm:text-[11px]">
-                www.khaasdaan.pk
-              </div>
+                www.khaasdaan.com    </div>
             </div>
           </Link>
 
@@ -222,7 +221,7 @@ export function PublicSiteChrome({ children }: { children: React.ReactNode }) {
 
         {/* Extra bottom space on phones so the fixed "Order online" bar never covers this line */}
         <div className="border-t border-slate-900 px-4 pb-20 pt-4 text-center text-xs text-slate-500 md:pb-4">
-          &copy; 2026 Khaasdaan (www.khaasdaan.pk). All rights reserved. &bull;{' '}
+          &copy; 2026 Khaasdaan (www.khaasdaan.com). All rights reserved. &bull;{' '}
           <Link href="/pos" className="text-slate-600 transition hover:text-amber-400">
             Staff POS
           </Link>

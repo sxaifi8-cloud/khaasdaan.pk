@@ -25,7 +25,7 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://www.khaasdaan.pk"),
+  metadataBase: new URL("https://www.khaasdaan.com"),
   title: {
     default:
       "Khaasdaan | Best Karahi, Charcoal BBQ & Online Food Delivery in Faisalabad",
@@ -42,13 +42,13 @@ export const metadata: Metadata = {
     "Desi restaurant Faisalabad",
   ],
   alternates: {
-    canonical: "https://www.khaasdaan.pk",
+    canonical: "https://www.khaasdaan.com",
   },
   openGraph: {
     title: "Khaasdaan | Authentic Karahi & BBQ in Faisalabad",
     description:
-      "Freshly wok-tossed Karahi, smoky BBQ & family deals delivered hot across Faisalabad. Order directly at www.khaasdaan.pk.",
-    url: "https://www.khaasdaan.pk",
+      "Freshly wok-tossed Karahi, smoky BBQ & family deals delivered hot across Faisalabad. Order directly at www.khaasdaan.com.",
+    url: "https://www.khaasdaan.com",
     siteName: "Khaasdaan",
     locale: "en_PK",
     type: "website",
@@ -59,7 +59,7 @@ const RESTAURANT_SCHEMA = {
   "@context": "https://schema.org",
   "@type": "Restaurant",
   name: "Khaasdaan",
-  url: "https://www.khaasdaan.pk",
+  url: "https://www.khaasdaan.com",
   telephone: "+92-301-7952334",
   servesCuisine: ["Pakistani", "Desi", "Karahi", "BBQ", "Grill"],
   priceRange: "$$",
@@ -94,7 +94,7 @@ const RESTAURANT_SCHEMA = {
       closes: "01:00",
     },
   ],
-  hasMenu: "https://www.khaasdaan.pk/menu",
+  hasMenu: "https://www.khaasdaan.com/menu",
   acceptsReservations: "True",
 };
 

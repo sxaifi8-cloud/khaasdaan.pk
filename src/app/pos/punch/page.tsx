@@ -7,6 +7,7 @@
 //  - Left/right scroll buttons on the category bar
 //  - Up/down scroll buttons for the product list and the order panel
 //  - Refreshed layout: independent scrolling panels, item counts, clear search, clear cart
+//  - Customer name / phone are OPTIONAL. Only a delivery address is required.
 
 'use client';
 
@@ -1208,7 +1209,13 @@ const settleEligible = (activeOrder?.items || [])
         ? COUNTER_CONFIG.prefixDelivery
         : COUNTER_CONFIG.prefixWalkIn;
     const receiptNumber = `${prefix}-${String(Date.now()).slice(-6)}`;
-    const customerLabel = name || (orderType === 'walk_in' ? 'Walk-in Customer' : null);
+    const customerLabel =
+      name ||
+      (orderType === 'walk_in'
+        ? 'Walk-In Customer'
+        : orderType === 'delivery'
+        ? 'Delivery Customer'
+        : 'Takeaway Customer');
 
     const dbOrderType =
       orderType === 'takeaway'
@@ -1328,13 +1335,8 @@ const settleEligible = (activeOrder?.items || [])
       return;
     }
 
-    if (orderType === 'takeaway' && !name && !phone) {
-      notify('Takeaway orders need a customer name or phone number so you can call when ready.', 'error');
-      return;
-    }
-
-    if (isDelivery && (!phone || !address)) {
-      notify('Delivery orders need the customer phone number and delivery address.', 'error');
+    if (isDelivery && !address) {
+      notify('Delivery orders need a delivery address (house, street, area).', 'error');
       return;
     }
 
@@ -1908,11 +1910,6 @@ const settleEligible = (activeOrder?.items || [])
               </div>
             )}
 
-            {orderType === 'takeaway' && (
-              <p className="text-[11px] text-slate-500">
-                Name or phone is required so the customer can be called when the order is ready.
-              </p>
-            )}
           </div>
 
           {/* Cart */}

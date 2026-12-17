@@ -774,55 +774,59 @@ function PrintOnlineContent() {
 
           {order.order_items?.map((item) => (
             <div key={item.id}>
-              <div className="flex justify-between gap-2">
-                <span className="font-bold">
+              <div className="flex justify-between gap-1.5">
+                <span className="min-w-0 flex-1 break-words font-bold">
                   {item.quantity}x {item.item_name}
                   {item.variant_name ? ` (${item.variant_name})` : ''}
                 </span>
-                <span className="shrink-0 font-bold">{rs(item.line_total)}</span>
+                <span className="shrink-0 whitespace-nowrap font-bold">
+                  {rs(item.line_total)}
+                </span>
               </div>
-              {item.item_notes && <div className="pl-3 text-[10px]">* {item.item_notes}</div>}
+              {item.item_notes && (
+                <div className="break-words pl-3 text-[9px]">* {item.item_notes}</div>
+              )}
             </div>
           ))}
         </div>
 
         <div className="space-y-0.5 pt-1.5">
-          <div className="flex justify-between gap-2">
+          <div className="flex justify-between gap-1.5">
             <span>Subtotal</span>
-            <span className="shrink-0">{rs(order.subtotal)}</span>
+            <span className="shrink-0 whitespace-nowrap">{rs(order.subtotal)}</span>
           </div>
 
           {!isTakeaway && deliveryFee > 0 && (
-            <div className="flex justify-between gap-2">
+            <div className="flex justify-between gap-1.5">
               <span>Delivery Fee</span>
-              <span className="shrink-0">{rs(deliveryFee)}</span>
+              <span className="shrink-0 whitespace-nowrap">{rs(deliveryFee)}</span>
             </div>
           )}
 
           {serviceCharge > 0 && (
-            <div className="flex justify-between gap-2">
+            <div className="flex justify-between gap-1.5">
               <span>Service Charge</span>
-              <span className="shrink-0">{rs(serviceCharge)}</span>
+              <span className="shrink-0 whitespace-nowrap">{rs(serviceCharge)}</span>
             </div>
           )}
 
           {discount > 0 && (
-            <div className="flex justify-between gap-2">
+            <div className="flex justify-between gap-1.5">
               <span>Discount</span>
-              <span className="shrink-0">-{rs(discount)}</span>
+              <span className="shrink-0 whitespace-nowrap">-{rs(discount)}</span>
             </div>
           )}
 
           {Number(order.tax_amount) > 0 && (
-            <div className="flex justify-between gap-2">
+            <div className="flex justify-between gap-1.5">
               <span>Tax</span>
-              <span className="shrink-0">{rs(order.tax_amount)}</span>
+              <span className="shrink-0 whitespace-nowrap">{rs(order.tax_amount)}</span>
             </div>
           )}
 
-          <div className="flex justify-between gap-2 border-t-2 border-black pt-1 text-xs font-extrabold">
+          <div className="flex justify-between gap-1.5 border-t-2 border-black pt-1 text-xs font-extrabold">
             <span>TOTAL</span>
-            <span className="shrink-0">{rs(order.total_amount)}</span>
+            <span className="shrink-0 whitespace-nowrap">{rs(order.total_amount)}</span>
           </div>
 
           <div className="pt-0.5 text-[10px]">

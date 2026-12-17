@@ -8,7 +8,7 @@ export const RESTAURANT = {
 
   address: 'Main Satiana Road, Near McDonalds, 1122 Office, Faisalabad',
   phone: '+92 301 7952334',
-  website: 'www.khaasdaan.pk',
+  website: 'www.khaasdaan.com',
   hours: 'Daily 12:00 PM - 1:00 AM',
 
   // Tax registration shown on the receipt. Leave '' to hide the line.

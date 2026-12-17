@@ -1,5 +1,6 @@
 // FILE: app/print/kot/[orderId]/page.tsx
 // Kitchen order ticket. Prints a SINGLE Kitchen Copy slip per print job.
+// Sized for 58mm thermal paper: the inline @page below is authoritative.
 // Replace your existing src/app/print/kot/[orderId]/page.tsx with this file.
 
 'use client';
@@ -203,113 +204,132 @@ function PrintKotContent() {
     : order.customer_name || order.channel.toUpperCase();
 
   const reprintStrip = reprintAll ? (
-    <div className="mb-1.5 border-2 border-black py-0.5 text-center text-xs font-black tracking-widest">
+    <div className="mb-1.5 border-2 border-black py-0.5 text-center text-[10px] font-black tracking-widest">
       *** REPRINT ***
     </div>
   ) : null;
 
   return (
-    <div className="min-h-screen bg-slate-200 p-4 print:min-h-0 print:bg-white print:p-0">
-      <div className="mx-auto mb-4 w-[80mm] space-y-2 print:hidden">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
+    <>
+      {/* 58mm thermal paper — authoritative page size for this route */}
+      <style>{`
+        @media print {
+          @page { size: 58mm auto; margin: 0mm; }
+          html, body { width: 58mm; margin: 0; padding: 0; background: #fff; }
+        }
+      `}</style>
+
+      <div className="min-h-screen bg-slate-200 p-4 print:min-h-0 print:bg-white print:p-0">
+        {/* Screen-only controls (never printed) */}
+        <div className="mx-auto mb-4 w-full max-w-[420px] space-y-2 print:hidden">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => window.close()}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Close
+              </button>
+
+              <a
+                href={`/print/kot/${order.id}?reprint=1`}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Reprint all</span>
+              </a>
+            </div>
+
             <button
               type="button"
-              onClick={() => window.close()}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
             >
-              Close
+              <Printer className="h-3.5 w-3.5" />
+              <span>Print KOT</span>
             </button>
-
-            <a
-              href={`/print/kot/${order.id}?reprint=1`}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reprint all</span>
-            </a>
           </div>
 
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
-          >
-            <Printer className="h-3.5 w-3.5" />
-            <span>Print KOT</span>
-          </button>
-        </div>
-
-        {reprintAll && (
-          <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-900">
-            Reprint mode active: showing all active items on this KOT.
-          </div>
-        )}
-      </div>
-
-      {/* ---------------- SINGLE KITCHEN SLIP ---------------- */}
-      <div className="mx-auto w-[80mm] bg-white p-3 font-mono text-black shadow print:shadow-none">
-        <div className="mb-1.5 flex items-center justify-between border-b border-black pb-1 text-[10px] font-extrabold uppercase">
-          <span>Kitchen copy</span>
-          <span>Single slip</span>
-        </div>
-
-        {reprintStrip}
-
-        <div className="border-2 border-black bg-black py-1.5 text-center text-xs font-extrabold tracking-wide text-white print:bg-white print:text-black">
-          {headerBanner}
-        </div>
-
-        <div className="mt-2 border-b-2 border-black pb-2 text-center">
-          <div className="text-lg font-black tracking-tight">{titleLine}</div>
-          <div className="text-xs font-bold">
-            {order.receipt_number} {printedAt ? `• ${printedAt}` : ''}
-          </div>
-          {order.external_order_id && (
-            <div className="text-xs font-bold">Ref: #{order.external_order_id}</div>
-          )}
-          {!isDineIn && order.customer_phone && (
-            <div className="text-xs font-bold">Tel: {order.customer_phone}</div>
-          )}
-        </div>
-
-        {order.notes && (
-          <div className="border-b border-dashed border-black py-1.5 text-xs font-bold">
-            ORDER NOTE: {order.notes}
-          </div>
-        )}
-
-        <div className="space-y-2.5 py-2.5">
-          {itemsToPrint.map((item) => (
-            <div key={item.id} className="border-b border-dashed border-black pb-2">
-              <div className="flex items-start gap-2 text-sm font-black leading-tight">
-                <span className="rounded border-2 border-black px-1.5 py-0.5 text-base">
-                  {item.quantity}x
-                </span>
-                <div className="flex-1">
-                  <div>
-                    {item.item_name}
-                    {item.variant_name ? ` (${item.variant_name})` : ''}
-                  </div>
-                  <div className="text-[10px] font-bold uppercase">[{item.kitchen_station}]</div>
-                </div>
-              </div>
-
-              {item.item_notes && (
-                <div className="mt-1 pl-9 text-xs font-extrabold">&gt;&gt; {item.item_notes}</div>
-              )}
+          {reprintAll && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-900">
+              Reprint mode active: showing all active items on this KOT.
             </div>
-          ))}
+          )}
         </div>
 
-        <div className="pt-1 text-center text-[10px] font-bold">
-          Punched by: {order.punched_by || 'Counter'} • KHAASDAAN KITCHEN
-        </div>
-        <div className="mt-1 text-center text-[10px] font-bold">
-          {itemsToPrint.reduce((s, i) => s + i.quantity, 0)} item(s) on this slip
+        {/* ---------------- SINGLE KITCHEN SLIP (58mm) ---------------- */}
+        <div className="mx-auto w-[58mm] max-w-full overflow-hidden bg-white p-[2mm] font-mono text-black shadow print:w-[58mm] print:px-[1mm] print:py-[1.5mm] print:shadow-none">
+          <div className="mb-1.5 flex items-center justify-between gap-1 border-b border-black pb-1 text-[9px] font-extrabold uppercase">
+            <span className="truncate">Kitchen copy</span>
+            <span className="shrink-0">Single slip</span>
+          </div>
+
+          {reprintStrip}
+
+          <div className="break-words border-2 border-black bg-black px-1 py-1 text-center text-[11px] font-extrabold uppercase leading-tight tracking-tight text-white print:bg-white print:text-black">
+            {headerBanner}
+          </div>
+
+          <div className="mt-2 border-b-2 border-black pb-2 text-center">
+            <div className="break-words text-[15px] font-black leading-tight tracking-tight">
+              {titleLine}
+            </div>
+            <div className="break-words text-[10px] font-bold">
+              {order.receipt_number} {printedAt ? `• ${printedAt}` : ''}
+            </div>
+            {order.external_order_id && (
+              <div className="break-words text-[10px] font-bold">
+                Ref: #{order.external_order_id}
+              </div>
+            )}
+            {!isDineIn && order.customer_phone && (
+              <div className="break-words text-[10px] font-bold">Tel: {order.customer_phone}</div>
+            )}
+          </div>
+
+          {order.notes && (
+            <div className="break-words border-b border-dashed border-black py-1.5 text-[10px] font-bold leading-tight">
+              ORDER NOTE: {order.notes}
+            </div>
+          )}
+
+          <div className="space-y-2 py-2">
+            {itemsToPrint.map((item) => (
+              <div key={item.id} className="border-b border-dashed border-black pb-1.5">
+                <div className="flex items-start gap-1.5 text-[12px] font-black leading-tight">
+                  <span className="shrink-0 rounded border-2 border-black px-1 py-0.5 text-[13px] leading-none">
+                    {item.quantity}x
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="break-words">
+                      {item.item_name}
+                      {item.variant_name ? ` (${item.variant_name})` : ''}
+                    </div>
+                    <div className="break-words text-[9px] font-bold uppercase">
+                      [{item.kitchen_station}]
+                    </div>
+                  </div>
+                </div>
+
+                {item.item_notes && (
+                  <div className="mt-1 break-words pl-7 text-[11px] font-extrabold leading-tight">
+                    &gt;&gt; {item.item_notes}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="break-words pt-1 text-center text-[9px] font-bold leading-tight">
+            Punched by: {order.punched_by || 'Counter'} • KHAASDAAN KITCHEN
+          </div>
+          <div className="mt-1 text-center text-[9px] font-bold leading-tight">
+            {itemsToPrint.reduce((s, i) => s + i.quantity, 0)} item(s) on this slip
+          </div>
         </div>
       </div>
-    </div>
+    </>
   );
 }
 

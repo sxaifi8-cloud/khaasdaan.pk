@@ -50,20 +50,147 @@ svg {
   }
 }
 
-/* Thermal / receipt print rules */
-@media print {
-  @page {
-    margin: 2mm;
-  }
+/* ============================================================
+   THERMAL / RECEIPT PRINT
+   ============================================================ */
 
+/* Paper box. This MUST be top-level (not inside @media print) so the
+   browser knows the paper width before the first layout pass — that was
+   the bug: no `size` was declared, so the receipt laid out for A4 width
+   and the driver chopped everything past ~48mm on the right edge.
+   58mm roll  -> size: 58mm auto
+   80mm roll  -> size: 80mm auto
+   If Chrome splits it into extra pages, give it an explicit height,
+   e.g. size: 58mm 200mm;                                           */
+@page {
+  size: 58mm auto;
+  margin: 0;              /* gutter is owned by .receipt, not the page box */
+}
+
+/* ---- on-screen preview of the receipt (dev only, harmless in prod) ---- */
+.receipt {
+  box-sizing: border-box;
+  width: 54mm;             /* 58mm roll minus ~2mm unprintable each side */
+  max-width: 54mm;
+  margin: 0 auto;
+  padding: 0 1mm;
+  background: #fff;
+  color: #000;
+  font-family: ui-monospace, "Courier New", monospace;
+  font-size: 10px;         /* ~32 characters at 54mm */
+  line-height: 1.28;
+}
+
+.receipt *,
+.receipt *::before,
+.receipt *::after {
+  box-sizing: border-box;
+}
+
+.receipt img,
+.receipt svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.receipt h1,
+.receipt h2,
+.receipt h3,
+.receipt p,
+.receipt div {
+  margin: 0;
+  padding: 0;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+/* Tables: fixed layout cannot be pushed wider by long item names,
+   which is what turned "AMOUNT" into "AMOU". */
+.receipt table {
+  width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.receipt th,
+.receipt td {
+  padding: 0;
+  vertical-align: top;
+  text-align: left;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.receipt .col-item { width: 62%; }
+.receipt .col-qty  { width: 14%; text-align: center; }
+.receipt .col-amt  { width: 24%; text-align: right; white-space: nowrap; }
+
+/* Totals rows (flex or table both work) */
+.receipt .row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1.5mm;
+  white-space: nowrap;
+}
+
+.receipt .row > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;   /* only the label may be clipped, never the amount */
+}
+
+.receipt .row > span:last-child {
+  flex: 0 0 auto;
+  text-align: right;
+}
+
+.receipt .strong {
+  font-weight: 700;
+}
+
+.receipt .rule {
+  border: 0;
+  border-top: 1px dashed #000;
+  margin: 1mm 0;
+}
+
+.receipt .center { text-align: center; }
+.receipt .right  { text-align: right; }
+
+/* ---- print pass ---- */
+@media print {
   html,
   body {
+    width: 58mm;             /* match @page size above */
+    min-width: 0;
+    max-width: 58mm;
     height: auto !important;
     min-height: 0 !important;
-    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;   /* never `hidden` — that just masks the cut */
     background: #ffffff !important;
     color: #000000 !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+
+  .receipt {
+    width: 54mm;
+    max-width: 54mm;
+    margin: 0 auto;
+    padding: 0 1mm;
+    page-break-inside: auto;
+  }
+
+  .receipt tr,
+  .receipt .row {
+    page-break-inside: avoid;
+  }
+
+  .no-print,
+  .receipt .no-print {
+    display: none !important;
   }
 }
