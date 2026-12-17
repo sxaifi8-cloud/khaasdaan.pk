@@ -3,11 +3,10 @@
 // Replace your existing app/pos/punch/page.tsx with this file.
 //
 // NEW in this version
-//  - Discount, service charge (Rs or %) and delivery fee
-//  - New "Delivery" order type (name, phone and address)
-//  - Dine-in: discount + service charge are applied when you settle the bill (live total preview)
-//  - Takeaway / Walk-in / Delivery: charges are applied when the order is placed
-//  - Print Bill buttons now open the new /print/receipt/[id] page (see receipt-page.tsx)
+//  - Movable categories: press "Arrange", then drag or use the left/right arrows (saved on this device)
+//  - Left/right scroll buttons on the category bar
+//  - Up/down scroll buttons for the product list and the order panel
+//  - Refreshed layout: independent scrolling panels, item counts, clear search, clear cart
 
 'use client';
 
@@ -31,6 +30,14 @@ import {
   Phone,
   Bike,
   MapPin,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  ChevronDown,
+  ArrowLeftRight,
+  Check,
+  RotateCcw,
+  X,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import {
@@ -238,6 +245,9 @@ const STARTER_MENU: MenuEntry[] = [
   },
 ];
 
+/** Where the cashier's category order is remembered (per browser / device). */
+const CATEGORY_ORDER_KEY = 'pos.punch.categoryOrder';
+
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
@@ -425,8 +435,281 @@ function TotalsBox({
         <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
           {totalLabel}
         </span>
-        <span className="text-xl font-black text-slate-900">{money(total)}</span>
+        <span className="text-xl font-black tabular-nums text-slate-900">{money(total)}</span>
       </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Scrolling + category bar                                            */
+/* ------------------------------------------------------------------ */
+
+/** Tracks whether an element can scroll further in either direction. */
+function useScrollEdges(axis: 'x' | 'y') {
+  const ref = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ start: false, end: false });
+
+  const update = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const pos = axis === 'x' ? el.scrollLeft : el.scrollTop;
+    const max =
+      axis === 'x' ? el.scrollWidth - el.clientWidth : el.scrollHeight - el.clientHeight;
+    const next = { start: pos > 2, end: pos < max - 2 };
+    setEdges((prev) => (prev.start === next.start && prev.end === next.end ? prev : next));
+  }, [axis]);
+
+  // Re-check after every render (menu, cart or filters may have changed the content size)
+  useEffect(() => {
+    update();
+  });
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+    observer?.observe(el);
+    if (el.firstElementChild) observer?.observe(el.firstElementChild);
+    el.addEventListener('scroll', update, { passive: true });
+    return () => {
+      observer?.disconnect();
+      el.removeEventListener('scroll', update);
+    };
+  }, [update]);
+
+  const scroll = (direction: 1 | -1) => {
+    const el = ref.current;
+    if (!el) return;
+    const step = (axis === 'x' ? el.clientWidth : el.clientHeight) * 0.75 * direction;
+    el.scrollBy({ [axis === 'x' ? 'left' : 'top']: step, behavior: 'smooth' });
+  };
+
+  return { ref, edges, scroll };
+}
+
+const SCROLL_BUTTON =
+  'flex h-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 shadow-sm transition hover:bg-slate-900 hover:text-white active:scale-95 disabled:pointer-events-none disabled:opacity-30';
+
+/**
+ * On large screens: a panel that scrolls on its own, with Up / Down buttons under it.
+ * On phones and tablets the page scrolls normally.
+ */
+function ScrollPanel({ label, children }: { label: string; children: React.ReactNode }) {
+  const { ref, edges, scroll } = useScrollEdges('y');
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      <div ref={ref} className="min-h-0 flex-1 lg:overflow-y-auto lg:overscroll-contain lg:pr-1">
+        <div className="space-y-3 p-0.5">{children}</div>
+      </div>
+
+      {(edges.start || edges.end) && (
+        <div className="hidden shrink-0 grid-cols-2 gap-2 lg:grid">
+          <button
+            type="button"
+            onClick={() => scroll(-1)}
+            disabled={!edges.start}
+            aria-label={`Scroll ${label} up`}
+            className={SCROLL_BUTTON}
+          >
+            <ChevronUp className="h-5 w-5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => scroll(1)}
+            disabled={!edges.end}
+            aria-label={`Scroll ${label} down`}
+            className={SCROLL_BUTTON}
+          >
+            <ChevronDown className="h-5 w-5" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Up / Down buttons for phones and tablets, where the whole page scrolls. */
+function PageScrollButtons({ raised }: { raised: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  const scroll = (direction: 1 | -1) => {
+    // Find whatever actually scrolls: a layout wrapper or the window itself
+    let el = ref.current?.parentElement ?? null;
+    while (el && el !== document.body && el !== document.documentElement) {
+      const { overflowY } = window.getComputedStyle(el);
+      if (/(auto|scroll)/.test(overflowY) && el.scrollHeight > el.clientHeight) break;
+      el = el.parentElement;
+    }
+    const top = window.innerHeight * 0.7 * direction;
+    if (el && el !== document.body && el !== document.documentElement) {
+      el.scrollBy({ top, behavior: 'smooth' });
+    } else {
+      window.scrollBy({ top, behavior: 'smooth' });
+    }
+  };
+
+  return (
+    <div
+      ref={ref}
+      className={`fixed right-3 z-20 flex flex-col gap-2 lg:hidden ${raised ? 'bottom-24' : 'bottom-4'}`}
+    >
+      <button type="button" onClick={() => scroll(-1)} aria-label="Scroll up" className={`${SCROLL_BUTTON} w-10`}>
+        <ChevronUp className="h-5 w-5" />
+      </button>
+      <button type="button" onClick={() => scroll(1)} aria-label="Scroll down" className={`${SCROLL_BUTTON} w-10`}>
+        <ChevronDown className="h-5 w-5" />
+      </button>
+    </div>
+  );
+}
+
+function CategoryBar({
+  categories,
+  counts,
+  selected,
+  onSelect,
+  onReorder,
+  onReset,
+}: {
+  categories: string[];
+  counts: Record<string, number>;
+  selected: string;
+  onSelect: (category: string) => void;
+  onReorder: (next: string[]) => void;
+  onReset: () => void;
+}) {
+  const { ref, edges, scroll } = useScrollEdges('x');
+  const [arranging, setArranging] = useState(false);
+  const [dragged, setDragged] = useState<string | null>(null);
+
+  const move = (category: string, to: number) => {
+    const from = categories.indexOf(category);
+    if (from < 0 || to < 0 || to >= categories.length || from === to) return;
+    const next = [...categories];
+    next.splice(from, 1);
+    next.splice(to, 0, category);
+    onReorder(next);
+  };
+
+  const chip = (active: boolean) =>
+    `inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-xl px-4 text-xs font-bold transition ${
+      active ? 'bg-slate-900 text-white shadow' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+    }`;
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => scroll(-1)}
+          disabled={!edges.start}
+          aria-label="Scroll categories left"
+          className={`${SCROLL_BUTTON} w-9 shrink-0`}
+        >
+          <ChevronLeft className="h-5 w-5" />
+        </button>
+
+        <div
+          ref={ref}
+          className="min-w-0 flex-1 overflow-x-auto [&::-webkit-scrollbar]:hidden"
+          style={{ scrollbarWidth: 'none' }}
+        >
+          <div className="flex w-max gap-1.5">
+            <button type="button" onClick={() => onSelect('ALL')} className={`shrink-0 ${chip(selected === 'ALL')}`}>
+              All Menu
+              <span className="text-[10px] opacity-60">{counts.ALL || 0}</span>
+            </button>
+
+            {categories.map((cat, index) =>
+              arranging ? (
+                <div
+                  key={cat}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('text/plain', cat);
+                    setDragged(cat);
+                  }}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (dragged) move(dragged, index);
+                    setDragged(null);
+                  }}
+                  onDragEnd={() => setDragged(null)}
+                  className={`flex h-10 shrink-0 cursor-grab items-center rounded-xl border-2 border-dashed bg-amber-50 ${
+                    dragged === cat ? 'border-amber-600 opacity-50' : 'border-amber-300'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => move(cat, index - 1)}
+                    disabled={index === 0}
+                    aria-label={`Move ${cat} left`}
+                    className="flex h-full w-9 items-center justify-center text-amber-900 disabled:opacity-25"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <span className="whitespace-nowrap px-1 text-xs font-bold text-slate-900">{cat}</span>
+                  <button
+                    type="button"
+                    onClick={() => move(cat, index + 1)}
+                    disabled={index === categories.length - 1}
+                    aria-label={`Move ${cat} right`}
+                    className="flex h-full w-9 items-center justify-center text-amber-900 disabled:opacity-25"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => onSelect(cat)}
+                  className={`shrink-0 ${chip(selected === cat)}`}
+                >
+                  {cat}
+                  <span className="text-[10px] opacity-60">{counts[cat] || 0}</span>
+                </button>
+              )
+            )}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => scroll(1)}
+          disabled={!edges.end}
+          aria-label="Scroll categories right"
+          className={`${SCROLL_BUTTON} w-9 shrink-0`}
+        >
+          <ChevronRight className="h-5 w-5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setArranging((v) => !v)}
+          aria-pressed={arranging}
+          className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold ${
+            arranging
+              ? 'border-amber-500 bg-amber-500 text-slate-950'
+              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+          }`}
+        >
+          {arranging ? <Check className="h-4 w-4" /> : <ArrowLeftRight className="h-4 w-4" />}
+          <span className="hidden sm:inline">{arranging ? 'Done' : 'Arrange'}</span>
+        </button>
+      </div>
+
+      {arranging && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+          <span>Use the arrows (or drag with a mouse) to move a category. Saved on this device.</span>
+          <button type="button" onClick={onReset} className="inline-flex items-center gap-1 font-bold text-slate-700 underline">
+            <RotateCcw className="h-3 w-3" /> Reset order
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -458,6 +741,7 @@ function PunchOrderContent() {
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedVariants, setSelectedVariants] = useState<Record<string, string>>({});
+  const [categoryOrder, setCategoryOrder] = useState<string[]>([]);
 
   const [cart, setCart] = useState<CartLine[]>([]);
   const [autoPrintKot, setAutoPrintKot] = useState<boolean>(true);
@@ -684,9 +968,40 @@ function PunchOrderContent() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // Restore the saved category order
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(CATEGORY_ORDER_KEY) || '[]');
+      if (Array.isArray(saved)) setCategoryOrder(saved.filter((c) => typeof c === 'string'));
+    } catch {
+      // Storage blocked or damaged: keep the menu's own order
+    }
+  }, []);
+
+  const saveCategoryOrder = (next: string[]) => {
+    setCategoryOrder(next);
+    try {
+      window.localStorage.setItem(CATEGORY_ORDER_KEY, JSON.stringify(next));
+    } catch {
+      // Order still applies until the page is reloaded
+    }
+  };
+
   /* ---------------- catalog + cart ---------------- */
 
-  const categories = ['ALL', ...Array.from(new Set(menuItems.map((m) => m.category)))];
+  const menuCategories = Array.from(new Set(menuItems.map((m) => m.category)));
+  // Saved order first, then any new categories at the end
+  const categories = [
+    ...categoryOrder.filter((c) => menuCategories.includes(c)),
+    ...menuCategories.filter((c) => !categoryOrder.includes(c)),
+  ];
+  const categoryCounts = menuItems.reduce<Record<string, number>>(
+    (acc, item) => {
+      acc[item.category] = (acc[item.category] || 0) + 1;
+      return acc;
+    },
+    { ALL: menuItems.length }
+  );
 
   const visibleMenu = menuItems.filter((item) => {
     const matchesCat = selectedCategory === 'ALL' || item.category === selectedCategory;
@@ -695,6 +1010,8 @@ function PunchOrderContent() {
       !q || item.name.toLowerCase().includes(q) || item.category.toLowerCase().includes(q);
     return matchesCat && matchesQuery;
   });
+  // Stable sort: "All Menu" follows the arranged category order
+  visibleMenu.sort((a, b) => categories.indexOf(a.category) - categories.indexOf(b.category));
 
   const handleAddToCart = (item: MenuEntry) => {
     const chosenVariantId = selectedVariants[item.id] || item.variants[0]?.id;
@@ -1268,9 +1585,9 @@ const settleEligible = (activeOrder?.items || [])
   /* ---------------- render ---------------- */
 
   return (
-    <div className="min-w-0 space-y-4 p-3 pb-24 sm:p-4 lg:p-6 lg:pb-6">
+    <div className="min-h-full min-w-0 space-y-4 bg-slate-50 p-3 pb-24 sm:p-4 lg:p-6 lg:pb-6">
       {/* Top bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-2xs sm:p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
         <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
@@ -1350,42 +1667,45 @@ const settleEligible = (activeOrder?.items || [])
 
       <div className="grid gap-4 lg:grid-cols-12">
         {/* ---------------- LEFT: product catalog ---------------- */}
-        <div className="min-w-0 space-y-3 lg:col-span-7 xl:col-span-8">
-          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-2xs sm:p-4">
+        <div className="flex min-w-0 flex-col gap-3 lg:sticky lg:top-4 lg:col-span-7 lg:h-[calc(100dvh-2rem)] lg:self-start xl:col-span-8">
+          <div className="shrink-0 space-y-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 ref={searchInputRef}
-                type="search"
+                type="text"
                 placeholder="Search product name... (Enter adds the first match)"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={handleSearchEnter}
-                className="h-11 w-full rounded-xl border border-slate-300 pl-10 pr-3 text-sm focus:border-amber-500 focus:outline-none"
+                className="h-11 w-full rounded-xl border border-slate-300 bg-slate-50 pl-10 pr-11 text-sm focus:border-amber-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-200"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    searchInputRef.current?.focus();
+                  }}
+                  aria-label="Clear search"
+                  className="absolute right-1.5 top-1.5 flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
             </div>
 
-            <div
-              className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5 [&::-webkit-scrollbar]:hidden"
-              style={{ scrollbarWidth: 'none' }}
-            >
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`shrink-0 whitespace-nowrap rounded-full px-4 py-2 text-xs font-bold transition ${
-                    selectedCategory === cat
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  {cat === 'ALL' ? 'All Menu' : cat}
-                </button>
-              ))}
-            </div>
+            <CategoryBar
+              categories={categories}
+              counts={categoryCounts}
+              selected={selectedCategory}
+              onSelect={setSelectedCategory}
+              onReorder={saveCategoryOrder}
+              onReset={() => saveCategoryOrder([])}
+            />
           </div>
 
+          <ScrollPanel label="products">
           {visibleMenu.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
               No product matches &ldquo;{searchQuery}&rdquo;.
@@ -1400,7 +1720,7 @@ const settleEligible = (activeOrder?.items || [])
                 return (
                   <div
                     key={item.id}
-                    className={`flex min-w-0 flex-col overflow-hidden rounded-2xl border bg-white shadow-2xs transition hover:shadow-md ${
+                    className={`flex min-w-0 flex-col overflow-hidden rounded-2xl border bg-white shadow-sm transition hover:shadow-md ${
                       inCart > 0 ? 'border-amber-400 ring-1 ring-amber-300' : 'border-slate-200'
                     }`}
                   >
@@ -1491,15 +1811,17 @@ const settleEligible = (activeOrder?.items || [])
               })}
             </div>
           )}
+          </ScrollPanel>
         </div>
 
         {/* ---------------- RIGHT: customer details + cart ---------------- */}
         <div
           ref={cartPanelRef}
-          className="min-w-0 space-y-4 scroll-mt-20 lg:col-span-5 lg:sticky lg:top-4 lg:self-start xl:col-span-4"
+          className="flex min-w-0 scroll-mt-20 flex-col lg:sticky lg:top-4 lg:col-span-5 lg:h-[calc(100dvh-2rem)] lg:self-start xl:col-span-4"
         >
+          <ScrollPanel label="order panel">
           {/* Order details: type, table, customer */}
-          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1">
               {ORDER_TYPES.map(({ value, label, icon: Icon }) => (
                 <button
@@ -1594,15 +1916,28 @@ const settleEligible = (activeOrder?.items || [])
           </div>
 
           {/* Cart */}
-          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
               <div className="min-w-0">
                 <h2 className="text-sm font-extrabold text-slate-900">Cart</h2>
                 <p className="truncate text-[11px] text-slate-500">{cartSubtitle}</p>
               </div>
-              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700">
-                {cartCount} items
-              </span>
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700">
+                  {cartCount} {cartCount === 1 ? 'item' : 'items'}
+                </span>
+                {cart.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (window.confirm('Remove all items from the cart?')) setCart([]);
+                    }}
+                    className="text-[11px] font-bold text-rose-600 hover:underline"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
             </div>
 
             {cart.length === 0 ? (
@@ -1610,7 +1945,7 @@ const settleEligible = (activeOrder?.items || [])
                 Tap a product photo to add it here.
               </p>
             ) : (
-              <div className="max-h-[40vh] space-y-2.5 overflow-y-auto pr-1">
+              <div className="space-y-2.5">
                 {cart.map((line) => (
                   <div
                     key={line.key}
@@ -1777,7 +2112,7 @@ const settleEligible = (activeOrder?.items || [])
 
           {/* Active table bill & settlement (dine-in only) */}
           {isDineIn && activeOrder && (
-            <div className="space-y-3 rounded-2xl border-2 border-amber-300 bg-white p-4 shadow-2xs">
+            <div className="space-y-3 rounded-2xl border-2 border-amber-300 bg-white p-4 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
                 <div>
                   <span className="font-mono text-xs font-extrabold text-amber-700">
@@ -1874,8 +2209,11 @@ const settleEligible = (activeOrder?.items || [])
               </div>
             </div>
           )}
+          </ScrollPanel>
         </div>
       </div>
+
+      <PageScrollButtons raised={cart.length > 0} />
 
       {/* Mobile cart bar */}
       {cart.length > 0 && (

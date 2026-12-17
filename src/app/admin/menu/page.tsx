@@ -1,3 +1,4 @@
+// File: src/app/admin/menu/page.tsx
 'use client';
 
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
@@ -161,6 +162,105 @@ function buildAccompanimentDrafts(saved?: MenuMetadata['accompaniments']): Accom
   return base;
 }
 
+const STATION_NAMES = [
+  'BBQ STATION',
+  'FISH STATION',
+  'CHAPLI KEBAB STATION',
+  'CHICKEN KARAHI & HANDI STATION',
+  'DAAL STATION',
+  'BALOCHI & TRADITIONAL SPECIAL',
+  'DUM PUKHT',
+  'BREAD CORNER',
+  'BEVERAGES',
+  'SALAD BAR',
+];
+
+type TextStyle = 'title' | 'upper' | 'lower';
+
+function applyStyle(text: string, style: TextStyle): string {
+  const clean = text.trim().replace(/\s+/g, ' ');
+  if (style === 'upper') return clean.toUpperCase();
+  if (style === 'lower') return clean.toLowerCase();
+  return clean
+    .toLowerCase()
+    .replace(/(^|[\s(/-])([a-z])/g, (_, before: string, letter: string) => before + letter.toUpperCase())
+    .replace(/\bbbq\b/gi, 'BBQ')
+    .replace(/(\d)l\b/g, '$1L');
+}
+
+// Keeps the first spelling of each name, ignoring capital/small letters
+function uniqueNames(names: string[]): string[] {
+  const seen = new Map<string, string>();
+  for (const name of names) {
+    const key = name.trim().toLowerCase();
+    if (key && !seen.has(key)) seen.set(key, name.trim());
+  }
+  return Array.from(seen.values());
+}
+
+function SelectOrType({
+  value,
+  options,
+  onChange,
+  onBlur,
+  placeholder,
+}: {
+  value: string;
+  options: string[];
+  onChange: (value: string) => void;
+  onBlur: () => void;
+  placeholder: string;
+}) {
+  const [typing, setTyping] = useState(false);
+  const match = options.find((o) => o.toLowerCase() === value.trim().toLowerCase());
+  const showInput = typing || (value !== '' && !match);
+  const className =
+    'mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs focus:border-amber-500 focus:outline-none';
+
+  return (
+    <>
+      <select
+        required={!showInput}
+        value={showInput ? '__new__' : match ?? ''}
+        onChange={(e) => {
+          const isNew = e.target.value === '__new__';
+          setTyping(isNew);
+          onChange(isNew ? '' : e.target.value);
+        }}
+        className={className}
+      >
+        <option value="" disabled>
+          Select...
+        </option>
+        {options.map((o) => (
+          <option key={o} value={o}>
+            {o}
+          </option>
+        ))}
+        <option value="__new__">+ Add new name...</option>
+      </select>
+      {showInput && (
+        <input
+          required
+          autoFocus
+          type="text"
+          value={value}
+          placeholder={placeholder}
+          onChange={(e) => {
+            setTyping(true);
+            onChange(e.target.value);
+          }}
+          onBlur={() => {
+            if (value.trim()) setTyping(false);
+            onBlur();
+          }}
+          className={className}
+        />
+      )}
+    </>
+  );
+}
+
 // Client-side image compression before uploading to Supabase Storage
 async function compressImageFile(file: File, maxWidth = 800, quality = 0.8): Promise<Blob> {
   return new Promise((resolve, reject) => {
@@ -196,7 +296,7 @@ export default function AdminMenuPage() {
 
   // Custom text & pricing form states
   const [name, setName] = useState('');
-  const [category, setCategory] = useState('Karahi & Handi');
+  const [category, setCategory] = useState('');
   const [kitchenStation, setKitchenStation] = useState('main');
   const [basePrice, setBasePrice] = useState('');
   const [discountType, setDiscountType] = useState<'percent' | 'flat'>('percent');
@@ -216,6 +316,38 @@ export default function AdminMenuPage() {
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [textStyle, setTextStyle] = useState<TextStyle>('title');
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('menu-text-style');
+      if (saved === 'title' || saved === 'upper' || saved === 'lower') setTextStyle(saved);
+    } catch {}
+  }, []);
+
+  const categoryOptions = uniqueNames(
+    [...STATION_NAMES, ...items.map((i) => i.category || '')].map((n) => applyStyle(n, textStyle))
+  );
+  const stationOptions = uniqueNames([
+    ...items.map((i) => i.kitchen_station || ''),
+    'main',
+    ...STATION_NAMES.map((n) => applyStyle(n, textStyle)),
+  ]);
+
+  // Existing station names stay as saved, so kitchen tickets still match
+  const formatStation = (value: string) =>
+    stationOptions.find((o) => o.toLowerCase() === value.trim().toLowerCase()) ??
+    applyStyle(value, textStyle);
+
+  const changeTextStyle = (style: TextStyle) => {
+    setTextStyle(style);
+    try {
+      localStorage.setItem('menu-text-style', style);
+    } catch {}
+    setName((v) => applyStyle(v, style));
+    setCategory((v) => applyStyle(v, style));
+    setVariants((prev) => prev.map((v) => ({ ...v, label: applyStyle(v.label, style) })));
+  };
 
   const fetchCatalog = useCallback(async () => {
     const { data, error } = await supabase
@@ -285,7 +417,7 @@ export default function AdminMenuPage() {
     setEditingItemId(null);
     setExistingImageUrl(null);
     setName('');
-    setCategory('Karahi & Handi');
+    setCategory('');
     setKitchenStation('main');
     setBasePrice('');
     setDiscountType('percent');
@@ -372,7 +504,7 @@ export default function AdminMenuPage() {
       ...prev,
       {
         id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        label: cleanLabel,
+        label: applyStyle(cleanLabel, textStyle),
         enabled: true,
         quantity: String(qtyNum),
         mode: priceNum > 0 ? 'paid' : 'included',
@@ -418,8 +550,9 @@ export default function AdminMenuPage() {
       );
 
       const resolvedBasePrice = numericBasePrice;
-      const cleanStation = kitchenStation.trim() || 'main';
-      const cleanCategory = category.trim() || 'General';
+      const cleanStation = formatStation(kitchenStation) || 'main';
+      const cleanCategory = applyStyle(category, textStyle) || 'General';
+      const cleanName = applyStyle(name, textStyle);
       const cleanDiscVal = Math.max(0, Number(discountValue) || 0);
 
       const activeAccompaniments: SavedAccompaniment[] = accompaniments
@@ -448,7 +581,7 @@ export default function AdminMenuPage() {
         const { error: updateError } = await supabase
           .from('menu_items')
           .update({
-            name: name.trim(),
+            name: cleanName,
             category: cleanCategory,
             description: encodedDescription,
             kitchen_station: cleanStation,
@@ -470,7 +603,7 @@ export default function AdminMenuPage() {
         const { data: insertedItem, error: itemError } = await supabase
           .from('menu_items')
           .insert({
-            name: name.trim(),
+            name: cleanName,
             category: cleanCategory,
             description: encodedDescription,
             kitchen_station: cleanStation,
@@ -489,7 +622,7 @@ export default function AdminMenuPage() {
       if (targetItemId && validVariants.length > 0) {
         const variantRows = validVariants.map((v, idx) => ({
           menu_item_id: targetItemId,
-          label: v.label.trim(),
+          label: applyStyle(v.label, textStyle),
           price: Number(v.price),
           is_default: idx === 0,
           sort_order: idx + 1,
@@ -620,6 +753,19 @@ export default function AdminMenuPage() {
           </div>
 
           <div>
+            <label className="block text-xs font-bold text-slate-700">Letter Style</label>
+            <select
+              value={textStyle}
+              onChange={(e) => changeTextStyle(e.target.value as TextStyle)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs focus:border-amber-500 focus:outline-none"
+            >
+              <option value="title">First Letter Capital</option>
+              <option value="upper">ALL CAPITAL</option>
+              <option value="lower">all small</option>
+            </select>
+          </div>
+
+          <div>
             <label className="block text-xs font-bold text-slate-700">Item / Deal Name *</label>
             <input
               required
@@ -627,48 +773,32 @@ export default function AdminMenuPage() {
               placeholder="Type any custom item or deal name..."
               value={name}
               onChange={(e) => setName(e.target.value)}
+              onBlur={() => setName(applyStyle(name, textStyle))}
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-amber-500 focus:outline-none"
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold text-slate-700">Category (Custom Text)</label>
-              <input
-                type="text"
-                list="category-suggestions"
+              <label className="block text-xs font-bold text-slate-700">Category *</label>
+              <SelectOrType
                 value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                placeholder="Type any category..."
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-amber-500 focus:outline-none"
+                options={categoryOptions}
+                onChange={setCategory}
+                onBlur={() => setCategory((v) => applyStyle(v, textStyle))}
+                placeholder="Type new category..."
               />
-              <datalist id="category-suggestions">
-                <option value="Karahi & Handi" />
-                <option value="BBQ & Grill" />
-                <option value="Fast Food" />
-                <option value="Deals" />
-                <option value="Breads & Sides" />
-                <option value="Beverages" />
-              </datalist>
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700">Kitchen Station (Custom Text)</label>
-              <input
-                type="text"
-                list="station-suggestions"
+              <label className="block text-xs font-bold text-slate-700">Kitchen Station *</label>
+              <SelectOrType
                 value={kitchenStation}
-                onChange={(e) => setKitchenStation(e.target.value)}
-                placeholder="Type any station..."
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-amber-500 focus:outline-none"
+                options={stationOptions}
+                onChange={setKitchenStation}
+                onBlur={() => setKitchenStation((v) => formatStation(v))}
+                placeholder="Type new station..."
               />
-              <datalist id="station-suggestions">
-                <option value="main" />
-                <option value="grill" />
-                <option value="fryer" />
-                <option value="drinks" />
-                <option value="tandoor" />
-              </datalist>
             </div>
           </div>
 
@@ -851,6 +981,7 @@ export default function AdminMenuPage() {
                 placeholder="Custom item (e.g. Garlic Naan, Pulao)..."
                 value={customSideLabel}
                 onChange={(e) => setCustomSideLabel(e.target.value)}
+              onBlur={() => setCustomSideLabel(applyStyle(customSideLabel, textStyle))}
                 className="col-span-3 min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
               />
               <input
@@ -931,6 +1062,7 @@ export default function AdminMenuPage() {
                   placeholder="Custom variant label"
                   value={v.label}
                   onChange={(e) => updateVariantRow(idx, 'label', e.target.value)}
+                  onBlur={() => updateVariantRow(idx, 'label', applyStyle(v.label, textStyle))}
                   className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 />
                 <input

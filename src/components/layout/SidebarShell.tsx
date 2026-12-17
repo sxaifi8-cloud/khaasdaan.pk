@@ -17,6 +17,9 @@ import {
   PanelLeftOpen,
   Menu,
   X,
+  Undo2,
+  Boxes,
+  Wallet,
 } from 'lucide-react';
 import SyncStatusBadge from '@/components/pos/SyncStatusBadge';
 
@@ -25,8 +28,11 @@ const NAV_ITEMS = [
   { label: 'Dine-In Tables', href: '/pos/tables', icon: UtensilsCrossed },
   { label: 'Table Order Punch', href: '/pos/punch', icon: PlusCircle },
   { label: 'Online & Foodpanda', href: '/pos/online', icon: Globe },
+  { label: 'Returns & Refunds', href: '/pos/returns', icon: Undo2 },
   { label: 'Kitchen Display (KDS)', href: '/kitchen', icon: ChefHat },
   { label: 'Menu, Variants & Deals', href: '/admin/menu', icon: Layers },
+  { label: 'Stock & Inventory', href: '/admin/inventory', icon: Boxes },
+  { label: 'Expenses', href: '/admin/expenses', icon: Wallet },
   { label: 'Sales & Reports', href: '/admin/reports', icon: BarChart3 },
   { label: 'Role Settings', href: '/admin/settings', icon: ShieldCheck },
   { label: 'Public Storefront', href: '/', icon: Store },
@@ -89,7 +95,7 @@ export default function SidebarShell({ children }: { children: React.ReactNode }
                   KHAASDAAN
                 </div>
                 <div className="text-[10px] font-medium text-slate-400">
-                  khaasdaan.pk POS
+                point of sale
                 </div>
               </div>
             </Link>
@@ -128,6 +134,8 @@ export default function SidebarShell({ children }: { children: React.ReactNode }
             const isActive =
               item.href === '/'
                 ? pathname === '/'
+                : item.href === '/pos'
+                ? pathname === '/pos'
                 : pathname?.startsWith(item.href);
 
             return (
@@ -191,7 +199,7 @@ export default function SidebarShell({ children }: { children: React.ReactNode }
               <span>Menu</span>
             </button>
             <span className="text-xs font-extrabold tracking-wide text-slate-900 lg:hidden">
-              KHAASDAAN.PK
+          
             </span>
           </div>
 
