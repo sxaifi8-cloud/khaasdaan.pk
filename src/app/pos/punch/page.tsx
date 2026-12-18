@@ -154,7 +154,7 @@ const DEFAULT_SERVICE_MODE: ChargeMode = 'percent';
 const DEFAULT_DELIVERY_FEE = '';
 
 /** true = an order cannot be placed until a waiter / order taker is chosen. */
-const REQUIRE_WAITER = true;
+const REQUIRE_WAITER = false;
 /** Used for punched_by only when REQUIRE_WAITER is false and nobody was chosen. */
 const FALLBACK_STAFF_NAME = 'Counter Staff';
 
