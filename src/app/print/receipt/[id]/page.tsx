@@ -98,6 +98,12 @@ function Receipt() {
   if (error) return <p className="p-4 text-sm">{error}</p>;
   if (!order) return <p className="p-4 text-sm">Loading receipt...</p>;
 
+  const isDineIn = order.receipt_series === 'dine_in' || order.order_type === 'dine_in';
+  const waiterLabel =
+    typeof order.waiter_name === 'string' && order.waiter_name.trim()
+      ? order.waiter_name.trim()
+      : null;
+
   const saved =
     items.reduce((sum, it) => sum + (it.saved || 0), 0) + (Number(order.discount_amount) || 0);
 
@@ -159,8 +165,9 @@ function Receipt() {
         await offlineDb.local_orders.update(order.id, {
           service_charge: svc,
           discount_amount: disc,
+          delivery_fee: del,
           total_amount: nextTotal,
-          ...({ delivery_fee: del } as Record<string, number>),
+          waiter_name: waiterLabel ?? existingLocal.waiter_name ?? null,
         });
       }
 
@@ -310,6 +317,8 @@ function Receipt() {
       />
 
       <div className="my-2 border-t border-dashed border-black pt-2">
+        {isDineIn && order.table_label && <p>Table: {order.table_label}</p>}
+        {isDineIn && waiterLabel && <p>Waiter: {waiterLabel}</p>}
         {order.customer_name && <p>Customer: {order.customer_name}</p>}
         {order.customer_phone && <p>Phone: {order.customer_phone}</p>}
         {order.delivery_address && <p>Address: {order.delivery_address}</p>}

@@ -31,6 +31,7 @@ interface KotOrder {
   channel: string;
   order_type: string;
   table_label: string | null;
+  waiter_name?: string | null;
   customer_name: string | null;
   customer_phone?: string | null;
   external_order_id: string | null;
@@ -77,6 +78,11 @@ const ORDER_FIELDS_WITH_PHONE = ORDER_FIELDS.replace(
   'customer_name,\n  customer_phone,'
 );
 
+const ORDER_FIELDS_WITH_WAITER = ORDER_FIELDS_WITH_PHONE.replace(
+  'table_label,',
+  'table_label,\n  waiter_name,'
+);
+
 function PrintKotContent() {
   const params = useParams<{ orderId: string }>();
   const searchParams = useSearchParams();
@@ -103,6 +109,7 @@ function PrintKotContent() {
         channel: localRecord.channel,
         order_type: localRecord.order_type,
         table_label: localRecord.table_label,
+        waiter_name: localRecord.waiter_name ?? null,
         customer_name: localRecord.customer_name,
         customer_phone: null,
         external_order_id: localRecord.external_order_id || null,
@@ -115,21 +122,30 @@ function PrintKotContent() {
         order_items: localRecord.items || [],
       };
     } else if (typeof navigator === 'undefined' || navigator.onLine) {
-      // Try with customer_phone first; fall back if that column does not exist yet
-      const withPhone = await supabase
+      // Try with customer_phone + waiter_name; fall back progressively if columns don't exist yet
+      const withWaiter = await supabase
         .from('orders')
-        .select(ORDER_FIELDS_WITH_PHONE)
+        .select(ORDER_FIELDS_WITH_WAITER)
         .eq('id', orderId)
         .single();
 
-      let rowData: unknown = withPhone.data;
-      if (withPhone.error) {
-        const withoutPhone = await supabase
+      let rowData: unknown = withWaiter.data;
+      if (withWaiter.error) {
+        const withPhone = await supabase
           .from('orders')
-          .select(ORDER_FIELDS)
+          .select(ORDER_FIELDS_WITH_PHONE)
           .eq('id', orderId)
           .single();
-        rowData = withoutPhone.data;
+        rowData = withPhone.data;
+
+        if (withPhone.error) {
+          const withoutPhone = await supabase
+            .from('orders')
+            .select(ORDER_FIELDS)
+            .eq('id', orderId)
+            .single();
+          rowData = withoutPhone.data;
+        }
       }
 
       if (rowData) {
@@ -203,6 +219,8 @@ function PrintKotContent() {
     ? order.table_label || 'DINE-IN'
     : order.customer_name || order.channel.toUpperCase();
 
+  const waiterLabel = order.waiter_name?.trim() || null;
+
   const reprintStrip = reprintAll ? (
     <div className="mb-1.5 border-2 border-black py-0.5 text-center text-[10px] font-black tracking-widest">
       *** REPRINT ***
@@ -275,6 +293,11 @@ function PrintKotContent() {
             <div className="break-words text-[15px] font-black leading-tight tracking-tight">
               {titleLine}
             </div>
+            {isDineIn && waiterLabel && (
+              <div className="break-words text-[11px] font-extrabold">
+                Waiter: {waiterLabel}
+              </div>
+            )}
             <div className="break-words text-[10px] font-bold">
               {order.receipt_number} {printedAt ? `• ${printedAt}` : ''}
             </div>

@@ -10,12 +10,16 @@ import {
   UtensilsCrossed,
   Plus,
   X,
+  Pencil,
+  Trash2,
+  AlertTriangle,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { offlineDb } from '@/lib/offlineDb';
 import ShiftTableModal, { RestaurantTable } from './ShiftTableModal';
 
 interface TableWithOrder extends RestaurantTable {
+  sort_order?: number;
   orders?: {
     id: string;
     receipt_number: string;
@@ -24,6 +28,20 @@ interface TableWithOrder extends RestaurantTable {
   } | null;
 }
 
+interface TableFormValues {
+  number: string;
+  name: string;
+  area: string;
+  capacity: number;
+}
+
+const EMPTY_FORM: TableFormValues = {
+  number: '',
+  name: '',
+  area: 'Main Hall',
+  capacity: 4,
+};
+
 export default function TableFloorGrid({ staffName = 'Cashier' }: { staffName?: string }) {
   const router = useRouter();
   const [tables, setTables] = useState<TableWithOrder[]>([]);
@@ -31,13 +49,18 @@ export default function TableFloorGrid({ staffName = 'Cashier' }: { staffName?: 
   const [shiftSourceTable, setShiftSourceTable] = useState<RestaurantTable | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
 
-  // Add Table Modal state
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [newNumber, setNewNumber] = useState('');
-  const [newName, setNewName] = useState('');
-  const [newArea, setNewArea] = useState('Main Hall');
-  const [newCapacity, setNewCapacity] = useState(4);
+  // Create / edit modal
+  const [showFormModal, setShowFormModal] = useState(false);
+  const [editingTable, setEditingTable] = useState<TableWithOrder | null>(null);
+  const [form, setForm] = useState<TableFormValues>(EMPTY_FORM);
+  const [formError, setFormError] = useState<string | null>(null);
   const [savingTable, setSavingTable] = useState(false);
+
+  // Delete confirmation
+  const [deleteTarget, setDeleteTarget] = useState<TableWithOrder | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const isOffline = () => typeof navigator !== 'undefined' && !navigator.onLine;
 
   const fetchTables = useCallback(async () => {
     const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
@@ -54,6 +77,7 @@ export default function TableFloorGrid({ staffName = 'Cashier' }: { staffName?: 
           table_name,
           floor_area,
           capacity,
+          sort_order,
           status,
           active_order_id,
           orders:active_order_id (
@@ -71,6 +95,8 @@ export default function TableFloorGrid({ staffName = 'Cashier' }: { staffName?: 
 
         if (pendingOutboxCount === 0) {
           await offlineDb.restaurant_tables.clear();
+          // capacity/sort_order are cached so edit + offline floor stay accurate.
+          // Cast: LocalTable may not declare these yet — add them to the interface to drop it.
           await offlineDb.restaurant_tables.bulkPut(
             cloudRows.map((t) => ({
               id: t.id,
@@ -79,7 +105,9 @@ export default function TableFloorGrid({ staffName = 'Cashier' }: { staffName?: 
               floor_area: t.floor_area || 'Main Hall',
               status: t.status,
               active_order_id: t.active_order_id,
-            }))
+              capacity: t.capacity,
+              sort_order: t.sort_order ?? 0,
+            })) as any[]
           );
           setTables(cloudRows);
           setLoading(false);
@@ -90,6 +118,7 @@ export default function TableFloorGrid({ staffName = 'Cashier' }: { staffName?: 
 
     const cachedTables = await offlineDb.restaurant_tables.toArray();
     const merged: TableWithOrder[] = cachedTables.map((ct) => {
+      const cached = ct as unknown as { capacity?: number; sort_order?: number };
       const activeLocOrd = ct.active_order_id
         ? localOrdersById.get(ct.active_order_id)
         : undefined;
@@ -102,7 +131,8 @@ export default function TableFloorGrid({ staffName = 'Cashier' }: { staffName?: 
         table_number: ct.table_number,
         table_name: ct.table_name,
         floor_area: ct.floor_area || 'Main Hall',
-        capacity: 4,
+        capacity: cached.capacity ?? 4,
+        sort_order: cached.sort_order ?? 0,
         status: normalizedStatus,
         active_order_id: ct.active_order_id,
         orders: activeLocOrd
@@ -144,28 +174,160 @@ export default function TableFloorGrid({ staffName = 'Cashier' }: { staffName?: 
     };
   }, [fetchTables]);
 
-  const handleAddTable = async (e: React.FormEvent) => {
+  const openAdd = () => {
+    if (isOffline()) {
+      alert('Adding tables needs an internet connection.');
+      return;
+    }
+    setEditingTable(null);
+    setForm(EMPTY_FORM);
+    setFormError(null);
+    setShowFormModal(true);
+  };
+
+  const openEdit = (table: TableWithOrder) => {
+    if (isOffline()) {
+      alert('Editing tables needs an internet connection.');
+      return;
+    }
+    setEditingTable(table);
+    setForm({
+      number: table.table_number,
+      name: table.table_name,
+      area: table.floor_area || 'Main Hall',
+      capacity: Number(table.capacity) || 4,
+    });
+    setFormError(null);
+    setShowFormModal(true);
+  };
+
+  const closeFormModal = () => {
+    if (savingTable) return;
+    setShowFormModal(false);
+    setEditingTable(null);
+    setFormError(null);
+  };
+
+  const handleSaveTable = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newNumber.trim() || !newName.trim()) return;
+    if (!form.number.trim() || !form.name.trim()) return;
+    if (isOffline()) {
+      setFormError('You are offline. Reconnect to save table changes.');
+      return;
+    }
+
     setSavingTable(true);
+    setFormError(null);
+
+    const payload = {
+      table_number: form.number.trim().toUpperCase(),
+      table_name: form.name.trim(),
+      floor_area: form.area.trim() || 'Main Hall',
+      capacity: Math.max(1, Number(form.capacity) || 1),
+    };
+
+    if (editingTable) {
+      const { error } = await supabase
+        .from('restaurant_tables')
+        .update(payload)
+        .eq('id', editingTable.id);
+
+      setSavingTable(false);
+
+      if (error) {
+        setFormError(
+          error.code === '23505'
+            ? `Table code "${payload.table_number}" is already used by another table.`
+            : error.message
+        );
+        return;
+      }
+
+      // Keep the offline mirror in sync so the floor is correct without a refetch.
+      await offlineDb.restaurant_tables
+        .update(editingTable.id, payload as any)
+        .catch(() => {});
+
+      setShowFormModal(false);
+      setEditingTable(null);
+      fetchTables();
+      return;
+    }
+
+    const nextSortOrder =
+      tables.reduce((max, t) => Math.max(max, t.sort_order ?? 0), 0) + 1;
 
     const { error } = await supabase.from('restaurant_tables').insert({
-      table_number: newNumber.trim().toUpperCase(),
-      table_name: newName.trim(),
-      floor_area: newArea.trim() || 'Main Hall',
-      capacity: newCapacity,
-      sort_order: tables.length + 1,
+      ...payload,
+      sort_order: nextSortOrder,
+      is_active: true,
     });
 
-    setSavingTable(false);
-    if (!error) {
-      setNewNumber('');
-      setNewName('');
-      setShowAddModal(false);
+    if (error?.code === '23505') {
+      // Code is taken by a soft-deleted table — revive it with the new details
+      // instead of leaving the user stuck on a unique-violation.
+      const { error: restoreError } = await supabase
+        .from('restaurant_tables')
+        .update({ ...payload, is_active: true })
+        .eq('table_number', payload.table_number)
+        .eq('is_active', false);
+
+      setSavingTable(false);
+
+      if (restoreError) {
+        setFormError(`Table code "${payload.table_number}" already exists.`);
+        return;
+      }
+
+      setShowFormModal(false);
       fetchTables();
-    } else {
-      alert(error.message);
+      return;
     }
+
+    setSavingTable(false);
+
+    if (error) {
+      setFormError(error.message);
+      return;
+    }
+
+    setShowFormModal(false);
+    fetchTables();
+  };
+
+  const requestDelete = (table: TableWithOrder) => {
+    if (isOffline()) {
+      alert('Deleting tables needs an internet connection.');
+      return;
+    }
+    if (table.active_order_id) {
+      alert('This table has a running order. Settle or shift it first.');
+      return;
+    }
+    setDeleteTarget(table);
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+
+    // Soft delete: orders/receipts still reference this row.
+    const { error } = await supabase
+      .from('restaurant_tables')
+      .update({ is_active: false })
+      .eq('id', deleteTarget.id);
+
+    if (error) {
+      setDeleting(false);
+      alert(error.message);
+      return;
+    }
+
+    await offlineDb.restaurant_tables.delete(deleteTarget.id).catch(() => {});
+
+    setDeleting(false);
+    setDeleteTarget(null);
+    fetchTables();
   };
 
   const areas = ['ALL', ...Array.from(new Set(tables.map((t) => t.floor_area || 'Main Hall')))];
@@ -224,7 +386,7 @@ export default function TableFloorGrid({ staffName = 'Cashier' }: { staffName?: 
 
           <button
             type="button"
-            onClick={() => setShowAddModal(true)}
+            onClick={openAdd}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-50"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -236,6 +398,18 @@ export default function TableFloorGrid({ staffName = 'Cashier' }: { staffName?: 
       {/* Tables Grid */}
       {loading ? (
         <div className="py-12 text-center text-sm text-slate-500">Loading tables...</div>
+      ) : filteredTables.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-slate-300 bg-white py-12 text-center">
+          <p className="text-sm font-semibold text-slate-700">No tables in this area</p>
+          <button
+            type="button"
+            onClick={openAdd}
+            className="mt-3 inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Add your first table</span>
+          </button>
+        </div>
       ) : (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
           {filteredTables.map((table) => {
@@ -321,6 +495,33 @@ export default function TableFloorGrid({ staffName = 'Cashier' }: { staffName?: 
                       </button>
                     </div>
                   )}
+
+                  {/* Table management */}
+                  <div className="flex items-center justify-end gap-1 border-t border-slate-200/70 pt-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openEdit(table)}
+                      title="Edit table"
+                      aria-label={`Edit ${table.table_number}`}
+                      className="rounded-md p-1 text-slate-400 hover:bg-white hover:text-slate-700"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => requestDelete(table)}
+                      disabled={isOccupied}
+                      title={
+                        isOccupied
+                          ? 'Settle or shift the running order first'
+                          : 'Delete table'
+                      }
+                      aria-label={`Delete ${table.table_number}`}
+                      className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-slate-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
               </div>
             );
@@ -338,41 +539,42 @@ export default function TableFloorGrid({ staffName = 'Cashier' }: { staffName?: 
         onSuccess={fetchTables}
       />
 
-      {/* Add Table Modal */}
-      {showAddModal && (
+      {/* Add / Edit Table Modal */}
+      {showFormModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-2xl">
             <div className="flex items-center justify-between border-b pb-3">
-              <h2 className="text-base font-bold text-slate-900">Add New Table</h2>
+              <h2 className="text-base font-bold text-slate-900">
+                {editingTable ? `Edit Table ${editingTable.table_number}` : 'Add New Table'}
+              </h2>
               <button
                 type="button"
-                onClick={() => setShowAddModal(false)}
+                onClick={closeFormModal}
                 className="rounded p-1 text-slate-400 hover:bg-slate-100"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <form onSubmit={handleAddTable} className="mt-4 space-y-3 text-sm">
+
+            <form onSubmit={handleSaveTable} className="mt-4 space-y-3 text-sm">
               <div>
                 <label className="block text-xs font-bold text-slate-700">
                   Table Code (e.g. T-05, VIP-1)
                 </label>
                 <input
                   required
-                  value={newNumber}
-                  onChange={(e) => setNewNumber(e.target.value)}
+                  value={form.number}
+                  onChange={(e) => setForm({ ...form, number: e.target.value })}
                   placeholder="T-05"
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 uppercase"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-700">
-                  Table Name
-                </label>
+                <label className="block text-xs font-bold text-slate-700">Table Name</label>
                 <input
                   required
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
                   placeholder="Table 5"
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
                 />
@@ -381,8 +583,8 @@ export default function TableFloorGrid({ staffName = 'Cashier' }: { staffName?: 
                 <div>
                   <label className="block text-xs font-bold text-slate-700">Floor / Hall</label>
                   <input
-                    value={newArea}
-                    onChange={(e) => setNewArea(e.target.value)}
+                    value={form.area}
+                    onChange={(e) => setForm({ ...form, area: e.target.value })}
                     placeholder="Main Hall"
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
                   />
@@ -392,20 +594,79 @@ export default function TableFloorGrid({ staffName = 'Cashier' }: { staffName?: 
                   <input
                     type="number"
                     min={1}
-                    value={newCapacity}
-                    onChange={(e) => setNewCapacity(Number(e.target.value))}
+                    value={form.capacity}
+                    onChange={(e) => setForm({ ...form, capacity: Number(e.target.value) })}
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
                   />
                 </div>
               </div>
+
+              {formError && (
+                <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                  {formError}
+                </p>
+              )}
+
+              {editingTable?.active_order_id && (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                  This table has a running order. Renaming it is safe; the order is
+                  unaffected.
+                </p>
+              )}
+
               <button
                 type="submit"
                 disabled={savingTable}
-                className="w-full rounded-lg bg-slate-900 py-2.5 text-xs font-bold text-white hover:bg-slate-800"
+                className="w-full rounded-lg bg-slate-900 py-2.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-60"
               >
-                {savingTable ? 'Saving...' : 'Save Table'}
+                {savingTable
+                  ? 'Saving...'
+                  : editingTable
+                  ? 'Save Changes'
+                  : 'Save Table'}
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-rose-100 text-rose-600">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Delete {deleteTarget.table_number}?
+                </h2>
+                <p className="mt-1 text-xs text-slate-600">
+                  <span className="font-semibold">{deleteTarget.table_name}</span> will be
+                  removed from the floor. Past orders and printed receipts are kept.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleting}
+                className="rounded-lg border border-slate-300 bg-white py-2 text-xs font-bold text-slate-800 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmDelete}
+                disabled={deleting}
+                className="rounded-lg bg-rose-600 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-60"
+              >
+                {deleting ? 'Deleting...' : 'Delete Table'}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -26,6 +26,7 @@ interface PrintableDineInOrder {
   id: string;
   receipt_number: string;
   table_label: string | null;
+  waiter_name?: string | null;
   subtotal: number;
   discount_amount: number;
   service_charge: number;
@@ -69,8 +70,13 @@ const ORDER_FIELDS_WITH_DELIVERY = ORDER_FIELDS.replace(
   'service_charge,\n  delivery_fee,'
 );
 
+const ORDER_FIELDS_WITH_WAITER = ORDER_FIELDS_WITH_DELIVERY.replace(
+  'table_label,',
+  'table_label,\n  waiter_name,'
+);
+
 // Same query plus the print counter (needs the bill_print_count column)
-const ORDER_FIELDS_WITH_COUNT = ORDER_FIELDS_WITH_DELIVERY.replace(
+const ORDER_FIELDS_WITH_COUNT = ORDER_FIELDS_WITH_WAITER.replace(
   'opened_at,',
   'opened_at,\n  bill_print_count,'
 );
@@ -158,7 +164,7 @@ function PrintDineInContent() {
     const svc = Number(row.service_charge || 0);
     const del = Number(row.delivery_fee || 0);
     const tot = Number(row.total_amount || 0);
-    setWaiterInput(row.punched_by || '');
+    setWaiterInput((row.waiter_name || row.punched_by || '').trim());
     setEditableItems(
       (row.order_items || []).map((it) => ({
         ...it,
@@ -188,10 +194,11 @@ function PrintDineInContent() {
           id: localRecord.id,
           receipt_number: localRecord.receipt_number,
           table_label: localRecord.table_label,
+          waiter_name: localRecord.waiter_name ?? localRecord.punched_by ?? null,
           subtotal: localRecord.subtotal,
           discount_amount: localRecord.discount_amount,
           service_charge: localRecord.service_charge,
-          delivery_fee: (localRecord as { delivery_fee?: number | null }).delivery_fee ?? 0,
+          delivery_fee: localRecord.delivery_fee ?? 0,
           tax_amount: localRecord.tax_amount,
           total_amount: localRecord.total_amount,
           payment_status: localRecord.payment_status,
@@ -209,29 +216,39 @@ function PrintDineInContent() {
           })),
         };
       } else if (typeof navigator === 'undefined' || navigator.onLine) {
-        const withCountAndDelivery = await supabase
+        const withCountAndWaiter = await supabase
           .from('orders')
           .select(ORDER_FIELDS_WITH_COUNT)
           .eq('id', orderId)
           .single();
 
-        let rowData: unknown = withCountAndDelivery.data;
-        if (withCountAndDelivery.error) {
-          const withCountOnly = await supabase
+        let rowData: unknown = withCountAndWaiter.data;
+        if (withCountAndWaiter.error) {
+          const withCountAndDelivery = await supabase
             .from('orders')
-            .select(ORDER_FIELDS_WITH_COUNT.replace('\n  delivery_fee,', ''))
+            .select(ORDER_FIELDS_WITH_COUNT.replace('\n  waiter_name,', ''))
             .eq('id', orderId)
             .single();
 
-          if (!withCountOnly.error && withCountOnly.data) {
-            rowData = withCountOnly.data;
+          if (!withCountAndDelivery.error && withCountAndDelivery.data) {
+            rowData = withCountAndDelivery.data;
           } else {
-            const plain = await supabase
+            const withCountOnly = await supabase
               .from('orders')
-              .select(ORDER_FIELDS)
+              .select(ORDER_FIELDS_WITH_COUNT.replace('\n  waiter_name,', '').replace('\n  delivery_fee,', ''))
               .eq('id', orderId)
               .single();
-            rowData = plain.data;
+
+            if (!withCountOnly.error && withCountOnly.data) {
+              rowData = withCountOnly.data;
+            } else {
+              const plain = await supabase
+                .from('orders')
+                .select(ORDER_FIELDS)
+                .eq('id', orderId)
+                .single();
+              rowData = plain.data;
+            }
           }
         }
 
@@ -274,7 +291,7 @@ function PrintDineInContent() {
   const discount = Number(order.discount_amount || 0);
   const serviceCharge = Number(order.service_charge || 0);
   const deliveryFee = Number(order.delivery_fee || 0);
-  const activeWaiterName = (waiterInput || order.punched_by || '').trim();
+  const activeWaiterName = (waiterInput || order.waiter_name || order.punched_by || '').trim();
 
   const refreshAutoTotalWith = (
     itemsList: PrintableOrderItem[],
@@ -395,7 +412,8 @@ function PrintDineInContent() {
         : computeNetTotal(nextSubtotal, disc, svc, del, order.tax_amount);
 
     const payload: Record<string, number | string | null> = {
-      punched_by: normalizedWaiter,
+      waiter_name: normalizedWaiter,
+      punched_by: normalizedWaiter ?? order.punched_by ?? null,
       subtotal: nextSubtotal,
       discount_amount: disc,
       service_charge: svc,
@@ -441,7 +459,7 @@ function PrintDineInContent() {
           await supabase
             .from('orders')
             .update({
-              punched_by: normalizedWaiter,
+              punched_by: normalizedWaiter ?? order.punched_by ?? null,
               subtotal: nextSubtotal,
               discount_amount: disc,
               service_charge: svc,
@@ -454,21 +472,21 @@ function PrintDineInContent() {
       const existingLocal = await offlineDb.local_orders.get(order.id);
       if (existingLocal) {
         await offlineDb.local_orders.update(order.id, {
+          waiter_name: normalizedWaiter,
           punched_by: normalizedWaiter ?? existingLocal.punched_by,
           subtotal: nextSubtotal,
           discount_amount: disc,
           service_charge: svc,
+          delivery_fee: del,
           total_amount: nextTotal,
-          ...({ delivery_fee: del } as Record<string, number>),
-          items: (existingLocal.items || []).length
-            ? (normalizedItems as any)
-            : (normalizedItems as any),
+          items: normalizedItems as any,
         });
       }
 
       const updatedOrder: PrintableDineInOrder = {
         ...order,
-        punched_by: normalizedWaiter,
+        waiter_name: normalizedWaiter,
+        punched_by: normalizedWaiter ?? order.punched_by ?? null,
         subtotal: nextSubtotal,
         discount_amount: disc,
         service_charge: svc,

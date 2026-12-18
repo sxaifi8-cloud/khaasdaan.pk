@@ -3,10 +3,12 @@
 // Replace your existing app/pos/punch/page.tsx with this file.
 //
 // NEW in this version
+//  - "Order taken by" (waiter / cashier) selector for Dine-In, Takeaway, Walk-In and Delivery.
+//    Waiter names are kept in a list on this device (add / remove), the last one used is remembered.
+//    The name is saved in orders.punched_by, so the KOT and receipt pages can print it.
 //  - Movable categories: press "Arrange", then drag or use the left/right arrows (saved on this device)
 //  - Left/right scroll buttons on the category bar
 //  - Up/down scroll buttons for the product list and the order panel
-//  - Refreshed layout: independent scrolling panels, item counts, clear search, clear cart
 //  - Customer name / phone are OPTIONAL. Only a delivery address is required.
 
 'use client';
@@ -28,6 +30,7 @@ import {
   ShoppingBag,
   Store,
   User,
+  UserCheck,
   Phone,
   Bike,
   MapPin,
@@ -150,6 +153,11 @@ const DEFAULT_SERVICE_VALUE = '4';
 const DEFAULT_SERVICE_MODE: ChargeMode = 'percent';
 const DEFAULT_DELIVERY_FEE = '';
 
+/** true = an order cannot be placed until a waiter / order taker is chosen. */
+const REQUIRE_WAITER = true;
+/** Used for punched_by only when REQUIRE_WAITER is false and nobody was chosen. */
+const FALLBACK_STAFF_NAME = 'Counter Staff';
+
 const ORDER_TYPES: { value: OrderType; label: string; icon: React.ElementType }[] = [
   { value: 'dine_in', label: 'Dine-In', icon: UtensilsCrossed },
   { value: 'takeaway', label: 'Takeaway', icon: ShoppingBag },
@@ -248,6 +256,9 @@ const STARTER_MENU: MenuEntry[] = [
 
 /** Where the cashier's category order is remembered (per browser / device). */
 const CATEGORY_ORDER_KEY = 'pos.punch.categoryOrder';
+/** Where the waiter list and the last chosen waiter are remembered (per browser / device). */
+const WAITER_LIST_KEY = 'pos.punch.waiters';
+const WAITER_LAST_KEY = 'pos.punch.lastWaiter';
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -334,6 +345,14 @@ async function saveContactToOrder(
   }
 
   return `Customer details could not be saved: ${full.error.message}`;
+}
+
+/** Saves the waiter / order taker on an order. Returns a warning text, or null when saved. */
+async function saveWaiterToOrder(orderId: string, waiter: string): Promise<string | null> {
+  if (!waiter) return null;
+  const res = await supabase.from('orders').update({ punched_by: waiter }).eq('id', orderId);
+  if (!res.error) return null;
+  return `Waiter name could not be saved: ${res.error.message}`;
 }
 
 /** Saves the delivery address. Returns a warning text, or null when saved. */
@@ -733,6 +752,12 @@ function PunchOrderContent() {
   const [deliveryAddress, setDeliveryAddress] = useState('');
   const [markPaidNow, setMarkPaidNow] = useState(false);
 
+  // Waiter / order taker
+  const [waiters, setWaiters] = useState<string[]>([]);
+  const [waiterName, setWaiterName] = useState('');
+  const [addingWaiter, setAddingWaiter] = useState(false);
+  const [newWaiter, setNewWaiter] = useState('');
+
   const [tables, setTables] = useState<ActiveTableInfo[]>([]);
   const [selectedTableId, setSelectedTableId] = useState<string>(initialTableId);
   const [activeOrder, setActiveOrder] = useState<ActiveOrderRecord | null>(null);
@@ -979,6 +1004,19 @@ function PunchOrderContent() {
     }
   }, []);
 
+  // Restore the waiter list and the last chosen waiter
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(WAITER_LIST_KEY) || '[]');
+      const list: string[] = Array.isArray(saved) ? saved.filter((w) => typeof w === 'string' && w.trim()) : [];
+      setWaiters(list);
+      const last = window.localStorage.getItem(WAITER_LAST_KEY) || '';
+      if (last && list.includes(last)) setWaiterName(last);
+    } catch {
+      // Storage blocked or damaged: the waiter list starts empty
+    }
+  }, []);
+
   const saveCategoryOrder = (next: string[]) => {
     setCategoryOrder(next);
     try {
@@ -987,6 +1025,46 @@ function PunchOrderContent() {
       // Order still applies until the page is reloaded
     }
   };
+
+  /* ---------------- waiter / order taker ---------------- */
+
+  const persistWaiters = (list: string[]) => {
+    setWaiters(list);
+    try {
+      window.localStorage.setItem(WAITER_LIST_KEY, JSON.stringify(list));
+    } catch {
+      // List still applies until the page is reloaded
+    }
+  };
+
+  const selectWaiter = (name: string) => {
+    setWaiterName(name);
+    try {
+      window.localStorage.setItem(WAITER_LAST_KEY, name);
+    } catch {
+      // Selection still applies until the page is reloaded
+    }
+  };
+
+  const addWaiter = () => {
+    const name = newWaiter.trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!name) return;
+    const existing = waiters.find((w) => w.toLowerCase() === name.toLowerCase());
+    if (!existing) persistWaiters([...waiters, name].sort((a, b) => a.localeCompare(b)));
+    selectWaiter(existing || name);
+    setNewWaiter('');
+    setAddingWaiter(false);
+  };
+
+  const removeWaiter = () => {
+    if (!waiterName) return;
+    if (!window.confirm(`Remove "${waiterName}" from the waiter list on this device?`)) return;
+    persistWaiters(waiters.filter((w) => w !== waiterName));
+    selectWaiter('');
+  };
+
+  /** Name written to orders.punched_by and printed on the KOT / receipt. */
+  const staffName = waiterName.trim() || FALLBACK_STAFF_NAME;
 
   /* ---------------- catalog + cart ---------------- */
 
@@ -1078,23 +1156,26 @@ function PunchOrderContent() {
   const cartCount = cart.reduce((sum, line) => sum + line.quantity, 0);
 
   // Counter-order totals (discount first, service charge on the discounted amount, then delivery fee)
- const hasMenuDiscount = (line: { item_name: string; variant_name: string | null; unit_price: number }) =>
-  menuItems.some(
-    (m) =>
-      m.name === line.item_name &&
-      m.variants.some(
-        (v) =>
-          Number(v.original) > v.price && (/per\s*kg/i.test(v.label) ? Boolean(line.variant_name?.includes(' g @ ')) : v.label === line.variant_name && v.price === Number(line.unit_price))
-      )
-  );
+  const hasMenuDiscount = (line: { item_name: string; variant_name: string | null; unit_price: number }) =>
+    menuItems.some(
+      (m) =>
+        m.name === line.item_name &&
+        m.variants.some(
+          (v) =>
+            Number(v.original) > v.price &&
+            (/per\s*kg/i.test(v.label)
+              ? Boolean(line.variant_name?.includes(' g @ '))
+              : v.label === line.variant_name && v.price === Number(line.unit_price))
+        )
+    );
 
-const cartEligible = cart
-  .filter((line) => !hasMenuDiscount(line))
-  .reduce((sum, line) => sum + line.unit_price * line.quantity, 0);
+  const cartEligible = cart
+    .filter((line) => !hasMenuDiscount(line))
+    .reduce((sum, line) => sum + line.unit_price * line.quantity, 0);
 
-const settleEligible = (activeOrder?.items || [])
-  .filter((item) => !hasMenuDiscount(item))
-  .reduce((sum, item) => sum + Number(item.line_total), 0);
+  const settleEligible = (activeOrder?.items || [])
+    .filter((item) => !hasMenuDiscount(item))
+    .reduce((sum, item) => sum + Number(item.line_total), 0);
 
   const counterDiscount = isDineIn
     ? 0
@@ -1107,13 +1188,13 @@ const settleEligible = (activeOrder?.items || [])
 
   // Dine-in settlement totals
   const settleSubtotal = Number(activeOrder?.subtotal || 0);
-  
+
   const settleDiscount = calcCharge(
-  settleDiscountMode,
-  settleDiscountValue,
-  settleEligible,
-  settleEligible
-);
+    settleDiscountMode,
+    settleDiscountValue,
+    settleEligible,
+    settleEligible
+  );
   const settleService = calcCharge(
     settleServiceMode,
     settleServiceValue,
@@ -1241,7 +1322,7 @@ const settleEligible = (activeOrder?.items || [])
       tax_amount: 0,
       platform_commission: 0,
       total_amount: counterTotal,
-      punched_by: 'Counter Staff',
+      punched_by: staffName,
     };
 
     const warnings: string[] = [];
@@ -1313,7 +1394,7 @@ const settleEligible = (activeOrder?.items || [])
     resetCounterCharges();
     const warningText = warnings.length ? ` ${warnings.join(' ')}` : '';
     notify(
-      `${receiptNumber} placed for the kitchen${markPaidNow ? ' (marked paid)' : ''}.${warningText}`,
+      `${receiptNumber} placed for the kitchen by ${staffName}${markPaidNow ? ' (marked paid)' : ''}.${warningText}`,
       warnings.length ? 'error' : 'ok'
     );
     setLastPlaced({ id: orderId, receipt: receiptNumber });
@@ -1332,6 +1413,11 @@ const settleEligible = (activeOrder?.items || [])
 
     if (cart.length === 0) {
       notify('Add at least one menu item before placing the order.', 'error');
+      return;
+    }
+
+    if (REQUIRE_WAITER && !waiterName.trim()) {
+      notify('Choose the waiter / staff member who took this order.', 'error');
       return;
     }
 
@@ -1369,7 +1455,7 @@ const settleEligible = (activeOrder?.items || [])
 
     const rpcArgs = {
       p_table_id: selectedTableId,
-      p_punched_by: 'Counter Staff',
+      p_punched_by: staffName,
       p_items: payload,
     };
 
@@ -1389,15 +1475,19 @@ const settleEligible = (activeOrder?.items || [])
 
       const targetOrderId = punchedOrderId || updatedOrder?.id;
 
-      let contactWarning: string | null = null;
+      const warnings: string[] = [];
       if (targetOrderId) {
-        contactWarning = await saveContactToOrder(targetOrderId, name, phone);
+        const contactWarning = await saveContactToOrder(targetOrderId, name, phone);
+        if (contactWarning) warnings.push(contactWarning);
+        // Make sure the waiter is stored even if the RPC ignores p_punched_by
+        const waiterWarning = await saveWaiterToOrder(targetOrderId, staffName);
+        if (waiterWarning) warnings.push(waiterWarning);
       }
 
-      if (contactWarning) {
-        notify(`Order punched to table & kitchen. ${contactWarning}`, 'error');
+      if (warnings.length > 0) {
+        notify(`Order punched to table & kitchen. ${warnings.join(' ')}`, 'error');
       } else {
-        notify('Order punched to table & kitchen KOT ready!');
+        notify(`Order punched to table & kitchen by ${staffName}. KOT ready!`);
       }
 
       if (autoPrintKot && targetOrderId) {
@@ -1455,7 +1545,7 @@ const settleEligible = (activeOrder?.items || [])
       tax_amount: Number(existingLocal?.tax_amount || 0),
       platform_commission: 0,
       total_amount: nextTotal,
-      punched_by: 'Counter Staff (Offline)',
+      punched_by: staffName,
       opened_at: existingLocal?.opened_at || nowIso,
       created_at: existingLocal?.created_at || nowIso,
       items: mergedItems,
@@ -1477,8 +1567,8 @@ const settleEligible = (activeOrder?.items || [])
     setCart([]);
     notify(
       phone
-        ? 'Saved offline and will sync automatically when online. Customer phone is only saved when the order is punched online.'
-        : 'Saved offline and will sync automatically when online.'
+        ? `Saved offline (${staffName}) and will sync automatically when online. Customer phone is only saved when the order is punched online.`
+        : `Saved offline (${staffName}) and will sync automatically when online.`
     );
     await loadTables();
     await loadTableOrder(selectedTableId);
@@ -1572,9 +1662,13 @@ const settleEligible = (activeOrder?.items || [])
     ? 'Place Delivery Order'
     : 'Place Walk-In Order';
 
-  const submitDisabled = submitting || cart.length === 0 || (isDineIn && !selectedTableId);
+  const submitDisabled =
+    submitting ||
+    cart.length === 0 ||
+    (isDineIn && !selectedTableId) ||
+    (REQUIRE_WAITER && !waiterName.trim());
 
-  const cartSubtitle = isDineIn
+  const cartSubtitleBase = isDineIn
     ? currentTable
       ? `${currentTable.table_number} — ${currentTable.table_name}`
       : 'No table selected'
@@ -1583,6 +1677,7 @@ const settleEligible = (activeOrder?.items || [])
     : orderType === 'delivery'
     ? 'Home delivery order'
     : 'Walk-in counter order';
+  const cartSubtitle = waiterName ? `${cartSubtitleBase} · Taken by ${waiterName}` : cartSubtitleBase;
 
   /* ---------------- render ---------------- */
 
@@ -1822,7 +1917,7 @@ const settleEligible = (activeOrder?.items || [])
           className="flex min-w-0 scroll-mt-20 flex-col lg:sticky lg:top-4 lg:col-span-5 lg:h-[calc(100dvh-2rem)] lg:self-start xl:col-span-4"
         >
           <ScrollPanel label="order panel">
-          {/* Order details: type, table, customer */}
+          {/* Order details: type, table, waiter, customer */}
           <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1">
               {ORDER_TYPES.map(({ value, label, icon: Icon }) => (
@@ -1859,6 +1954,102 @@ const settleEligible = (activeOrder?.items || [])
                 </select>
               </div>
             )}
+
+            {/* Waiter / order taker */}
+            <div>
+              <label className="mb-1 flex items-center gap-1 text-[11px] font-bold text-slate-600">
+                <UserCheck className="h-3.5 w-3.5" />
+                Order taken by (waiter)
+                {REQUIRE_WAITER && <span className="text-red-500">*</span>}
+              </label>
+
+              {addingWaiter ? (
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    autoFocus
+                    value={newWaiter}
+                    onChange={(e) => setNewWaiter(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addWaiter();
+                      }
+                      if (e.key === 'Escape') {
+                        setAddingWaiter(false);
+                        setNewWaiter('');
+                      }
+                    }}
+                    placeholder="Waiter name, e.g. Bilal"
+                    maxLength={40}
+                    autoComplete="off"
+                    className="h-11 min-w-0 flex-1 rounded-xl border border-amber-400 px-3 text-sm focus:outline-none focus:ring-2 focus:ring-amber-200"
+                  />
+                  <button
+                    type="button"
+                    onClick={addWaiter}
+                    disabled={!newWaiter.trim()}
+                    aria-label="Save waiter"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    <Check className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddingWaiter(false);
+                      setNewWaiter('');
+                    }}
+                    aria-label="Cancel"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              ) : (
+                <div className="flex gap-2">
+                  <select
+                    value={waiterName}
+                    onChange={(e) => selectWaiter(e.target.value)}
+                    className={`h-11 min-w-0 flex-1 rounded-xl border bg-white px-3 text-sm font-bold focus:outline-none ${
+                      waiterName
+                        ? 'border-slate-300 text-slate-900 focus:border-amber-500'
+                        : 'border-red-300 text-slate-500 focus:border-amber-500'
+                    }`}
+                  >
+                    <option value="">-- Select waiter --</option>
+                    {waiters.map((w) => (
+                      <option key={w} value={w}>
+                        {w}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setAddingWaiter(true)}
+                    className="inline-flex h-11 shrink-0 items-center gap-1 rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>New</span>
+                  </button>
+                  {waiterName && (
+                    <button
+                      type="button"
+                      onClick={removeWaiter}
+                      aria-label={`Remove ${waiterName} from the list`}
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-rose-600 hover:bg-rose-50"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+              )}
+              {waiters.length === 0 && !addingWaiter && (
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Tap &ldquo;New&rdquo; to add your waiters once. They are remembered on this device.
+                </p>
+              )}
+            </div>
 
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
               <div>
@@ -2095,6 +2286,12 @@ const settleEligible = (activeOrder?.items || [])
                 total={counterTotal}
                 totalLabel="Order total"
               />
+            )}
+
+            {REQUIRE_WAITER && !waiterName.trim() && cart.length > 0 && (
+              <p className="text-center text-[11px] font-bold text-red-600">
+                Select the waiter who took this order to continue.
+              </p>
             )}
 
             <button

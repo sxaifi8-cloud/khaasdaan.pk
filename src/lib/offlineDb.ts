@@ -31,6 +31,7 @@ export interface LocalOrderRecord {
   order_type: 'dine_in' | 'takeaway' | 'delivery';
   table_id?: string | null;
   table_label: string | null;
+  waiter_name?: string | null;
   customer_name: string | null;
   customer_phone?: string | null;
   delivery_address?: string | null;
@@ -162,14 +163,28 @@ export async function flushSyncOutbox(): Promise<{ synced: number; remaining: nu
 
       try {
         if (job.action_type === 'PUNCH_TABLE') {
-          const { error } = await supabase.rpc('punch_table_items', job.payload);
+          const payload = {
+            ...job.payload,
+            p_waiter_name:
+              typeof job.payload?.p_waiter_name === 'string'
+                ? job.payload.p_waiter_name.trim() || null
+                : job.payload?.p_waiter_name ?? null,
+          };
+          const { error } = await supabase.rpc('punch_table_items', payload);
           if (error) throw error;
         } else if (job.action_type === 'CLOSE_TABLE') {
           const { error } = await supabase.rpc('close_table_order', job.payload);
           if (error) throw error;
         } else if (job.action_type === 'CREATE_ONLINE_ORDER') {
           const { orderRow, itemRow } = job.payload;
-          const { error: ordErr } = await supabase.from('orders').upsert(orderRow);
+          const normalizedOrderRow = {
+            ...orderRow,
+            waiter_name:
+              typeof orderRow?.waiter_name === 'string'
+                ? orderRow.waiter_name.trim() || null
+                : orderRow?.waiter_name ?? null,
+          };
+          const { error: ordErr } = await supabase.from('orders').upsert(normalizedOrderRow);
           if (ordErr) throw ordErr;
           const { error: itemErr } = await supabase.from('order_items').upsert(itemRow);
           if (itemErr) throw itemErr;
