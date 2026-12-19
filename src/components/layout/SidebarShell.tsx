@@ -67,6 +67,8 @@ export default function SidebarShell({ children }: { children: React.ReactNode }
     return <>{children}</>;
   }
 
+  const sidebarToggleLabel = collapsed ? 'Expand Sidebar (Ctrl+B)' : 'Hide Sidebar (Ctrl+B)';
+
   return (
     <div className="flex min-h-screen bg-slate-100 text-slate-900">
       {/* Mobile Backdrop */}
@@ -95,7 +97,7 @@ export default function SidebarShell({ children }: { children: React.ReactNode }
                   KHAASDAAN
                 </div>
                 <div className="text-[10px] font-medium text-slate-400">
-                point of sale
+                  point of sale
                 </div>
               </div>
             </Link>
@@ -105,15 +107,17 @@ export default function SidebarShell({ children }: { children: React.ReactNode }
           <button
             type="button"
             onClick={() => setCollapsed((prev) => !prev)}
-            title={collapsed ? 'Expand Sidebar (Ctrl+B)' : 'Hide Sidebar (Ctrl+B)'}
+            title={sidebarToggleLabel}
+            aria-label={sidebarToggleLabel}
+            aria-expanded={!collapsed}
             className={`hidden lg:flex items-center justify-center rounded-lg border border-slate-800 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800 hover:text-white transition ${
               collapsed ? 'mx-auto' : ''
             }`}
           >
             {collapsed ? (
-              <PanelLeftOpen className="h-4 w-4 text-amber-400" />
+              <PanelLeftOpen className="h-4 w-4 text-amber-400" aria-hidden="true" />
             ) : (
-              <PanelLeftClose className="h-4 w-4" />
+              <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
             )}
           </button>
 
@@ -121,14 +125,15 @@ export default function SidebarShell({ children }: { children: React.ReactNode }
           <button
             type="button"
             onClick={() => setMobileOpen(false)}
+            aria-label="Close navigation menu"
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white lg:hidden"
           >
-            <X className="h-5 w-5" />
+            <X className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
 
         {/* Navigation Links */}
-        <nav className="flex-1 space-y-1 overflow-y-auto px-2.5 py-4">
+        <nav aria-label="Primary sidebar navigation" className="flex-1 space-y-1 overflow-y-auto px-2.5 py-4">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive =
@@ -144,13 +149,14 @@ export default function SidebarShell({ children }: { children: React.ReactNode }
                 href={item.href}
                 onClick={() => setMobileOpen(false)}
                 title={collapsed ? item.label : undefined}
+                aria-current={isActive ? 'page' : undefined}
                 className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-xs font-semibold transition ${
                   isActive
                     ? 'bg-amber-500 text-slate-950 shadow-xs'
                     : 'text-slate-300 hover:bg-slate-900 hover:text-white'
                 } ${collapsed ? 'justify-center px-2' : ''}`}
               >
-                <Icon className="h-4 w-4 shrink-0" />
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                 {!collapsed && <span className="truncate">{item.label}</span>}
               </Link>
             );
@@ -164,16 +170,18 @@ export default function SidebarShell({ children }: { children: React.ReactNode }
           <button
             type="button"
             onClick={() => setCollapsed((prev) => !prev)}
+            aria-label={sidebarToggleLabel}
+            aria-expanded={!collapsed}
             className={`hidden lg:flex w-full items-center gap-2.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-slate-400 hover:bg-slate-800 hover:text-white transition ${
               collapsed ? 'justify-center px-2' : 'justify-between'
             }`}
           >
             {collapsed ? (
-              <PanelLeftOpen className="h-4 w-4 text-amber-400" />
+              <PanelLeftOpen className="h-4 w-4 text-amber-400" aria-hidden="true" />
             ) : (
               <>
                 <span className="flex items-center gap-2">
-                  <PanelLeftClose className="h-4 w-4" />
+                  <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
                   <span>Hide Sidebar</span>
                 </span>
                 <kbd className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
@@ -193,14 +201,13 @@ export default function SidebarShell({ children }: { children: React.ReactNode }
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
+              aria-label="Open navigation menu"
               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800 lg:hidden"
             >
-              <Menu className="h-4 w-4" />
+              <Menu className="h-4 w-4" aria-hidden="true" />
               <span>Menu</span>
             </button>
-            <span className="text-xs font-extrabold tracking-wide text-slate-900 lg:hidden">
-          
-            </span>
+            <span className="text-xs font-extrabold tracking-wide text-slate-900 lg:hidden" />
           </div>
 
           <div className="ml-auto">
